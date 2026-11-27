@@ -18,7 +18,14 @@ The first release is unsigned. Windows may show an unknown publisher warning. Th
 3. Paste the key into the app and choose **Pair and enable**. The key is shown once. Keep it private and out of screenshots or support requests.
 4. Check the first report. WoW writes the file on logout, exit or /reload. The app checks every five minutes while you’re signed in to Windows, including with its window closed.
 
-Existing users of the PowerShell setup can start the app and choose **Install quiet background sync**. It uses the existing device key and replaces the background launch task. **Pause / resume** controls the schedule. To uninstall, pause the app, remove its task in Windows Task Scheduler, and remove the TitanToolsRecipeSync folder from your local app data. Ask the guild owner to revoke your key.
+## Start, pause or stop
+
+- **Opt in.** Launching the app opens setup. Enter an approved key and choose **Pair and enable** to turn on automatic sync.
+- **Close the window.** Your current automatic sync setting stays in effect. If sync is on, Windows keeps running the five-minute check while you are signed in.
+- **Pause or resume.** Open the app and select **Pause / resume**. The status line tells you whether automatic sync is paused or on. You can leave it paused indefinitely, including after closing the app. **Sync now** is available for a manual upload.
+- **Disconnect permanently.** Ask the guild owner to revoke the device key. To remove the local app, pause sync, remove the TitanTools Profession Sync task in Windows Task Scheduler, and remove the TitanToolsRecipeSync folder from your local app data.
+
+Existing users of the PowerShell setup can choose **Install quiet background sync** to retain their existing device key and switch to the native background app.
 
 ## Data and controls
 
