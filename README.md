@@ -29,6 +29,8 @@ Existing users of the PowerShell setup can choose **Install quiet background syn
 
 ## Data and controls
 
+Once paired, **This PC is already paired** appears by the empty key field. Open the installed app by pasting %LOCALAPPDATA%\TitanToolsRecipeSync into File Explorer and running **TitanToolsDesktopSync.exe**. The status line shows whether automatic sync is on or paused. **Last sync report** shows the most recent upload or error. The upload time can stay the same when Windows checks and finds no new recipe data.
+
 Only the character names, profession IDs and recipe IDs needed by the directory are uploaded to the Tracker over HTTPS. The app reads the local file as data and does not execute Lua. It does not collect analytics. Windows encrypts the stored key for your Windows user. The guild owner can revoke it.
 
 The Tracker saves new and additive lists. It reports unmatched or ambiguous characters and holds proposed removals for the guild owner. If a character is unmatched, check their roster entry with an officer. Unchanged files are skipped.

@@ -253,6 +253,7 @@ namespace TitanToolsDesktopSync {
         private readonly ComboBox source=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill};
         private readonly ComboBox character=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill};
         private readonly TextBox key=new TextBox {UseSystemPasswordChar=true,Dock=DockStyle.Fill,MaxLength=100,ShortcutsEnabled=true};
+        private readonly Label keyHint=new Label {Text="Enter an approved device key to pair this PC.",AutoSize=true};
         private readonly TextBox report=new TextBox {Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill,TabStop=false};
         private readonly Label status=new Label {AutoSize=true,Dock=DockStyle.Fill,Padding=new Padding(0,6,0,6)};
         private readonly Button pair=new Button {Text="Pair and enable",AutoSize=true};
@@ -267,10 +268,10 @@ namespace TitanToolsDesktopSync {
             StartPosition=FormStartPosition.CenterScreen;
             ClientSize=new Size(620,475);
             MinimumSize=new Size(480,430);
-            var layout=new TableLayoutPanel {ColumnCount=2,RowCount=10,AutoScroll=true,Dock=DockStyle.Fill,Padding=new Padding(18)};
+            var layout=new TableLayoutPanel {ColumnCount=2,RowCount=11,AutoScroll=true,Dock=DockStyle.Fill,Padding=new Padding(18)};
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            for(int row=0;row<9;row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            for(int row=0;row<10;row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             var heading=new Label {Text="Keep the guild recipe directory up to date",Font=new Font(Font,FontStyle.Bold),AutoSize=true,Padding=new Padding(0,0,0,10)};
             layout.Controls.Add(heading,0,0);layout.SetColumnSpan(heading,2);
@@ -279,16 +280,17 @@ namespace TitanToolsDesktopSync {
             sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             sourceRow.Controls.Add(source,0,0);sourceRow.Controls.Add(browse,1,0);
             AddRow(layout,1,"TitanTools save",sourceRow);AddRow(layout,2,"Character",character);AddRow(layout,3,"Device key",key);
+            layout.Controls.Add(keyHint,1,4);
             var link=new LinkLabel {Text="Request or collect a key in Profession Hub",AutoSize=true,Padding=new Padding(3,3,0,5)};
-            layout.Controls.Add(link,1,4);
-            layout.Controls.Add(collector,1,5);
+            layout.Controls.Add(link,1,5);
+            layout.Controls.Add(collector,1,6);
             var actions=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Fill,WrapContents=true};
             actions.Controls.AddRange(new Control[]{pair,sync,toggle,upgrade});
-            layout.Controls.Add(actions,0,6);layout.SetColumnSpan(actions,2);
-            layout.Controls.Add(status,0,7);layout.SetColumnSpan(status,2);
+            layout.Controls.Add(actions,0,7);layout.SetColumnSpan(actions,2);
+            layout.Controls.Add(status,0,8);layout.SetColumnSpan(status,2);
             var caption=new Label {Text="Last sync report",AutoSize=true};
-            layout.Controls.Add(caption,0,8);layout.SetColumnSpan(caption,2);
-            layout.Controls.Add(report,0,9);layout.SetColumnSpan(report,2);
+            layout.Controls.Add(caption,0,9);layout.SetColumnSpan(caption,2);
+            layout.Controls.Add(report,0,10);layout.SetColumnSpan(report,2);
             Controls.Add(layout);
             source.SelectedIndexChanged+=delegate { LoadCharacters(); };
             browse.Click+=delegate {
@@ -353,9 +355,12 @@ namespace TitanToolsDesktopSync {
         }
         private void RefreshReport() {
             try {
+                var existing=RecipeSync.ReadSettings();
+                keyHint.Text=existing==null || String.IsNullOrEmpty(existing.protectedKey)
+                    ? "Enter an approved device key to pair this PC."
+                    : "This PC is already paired. Enter a key only to replace it.";
                 status.Text=Scheduler.Status();
                 var latest=RecipeSync.ReadReport();
-                var existing=RecipeSync.ReadSettings();
                 sync.Enabled=toggle.Enabled=upgrade.Enabled=existing!=null;
                 if(latest==null){report.Text="No sync report yet.";return;}
                 var text=new StringBuilder();
