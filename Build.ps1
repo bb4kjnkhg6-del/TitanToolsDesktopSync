@@ -12,7 +12,8 @@ $refs = @('System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Fo
     ForEach-Object { '/reference:' + (Join-Path $root $_) }
 $sources = @('Program.cs','RecipeCache.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
 $product = Join-Path $output 'TitanToolsDesktopSync.exe'
-& $compiler /nologo /target:winexe /platform:anycpu /optimize+ ("/out:" + $product) @refs @sources
+$helmetIcon = Join-Path $PSScriptRoot 'TitanHelmet.ico'
+& $compiler /nologo /target:winexe /platform:anycpu /optimize+ ("/out:" + $product) ("/win32icon:" + $helmetIcon) @refs @sources
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if ($Verify) {
     $test = Join-Path $output 'TitanToolsDesktopSync.Tests.exe'

@@ -26,7 +26,11 @@ namespace TitanToolsDesktopSync {
             }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new Setup());
+            using (var helmet = Icon.ExtractAssociatedIcon(Application.ExecutablePath))
+            using (var window = new Setup()) {
+                if (helmet != null) window.Icon = helmet;
+                Application.Run(window);
+            }
             return 0;
         }
     }
