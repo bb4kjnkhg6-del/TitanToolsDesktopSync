@@ -7,13 +7,13 @@ using System.Text;
 using System.Text.RegularExpressions;
 
 namespace TitanToolsDesktopSync {
-    internal sealed class RecipeCache {
+    internal sealed partial class RecipeCache {
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private static readonly HashSet<int> Crafting = new HashSet<int> {129,164,165,171,185,186,197,202,333};
         private static readonly Regex Start = new Regex(@"^[ \t]*TitanToolsProfessionCache[ \t]*=", RegexOptions.Multiline);
         private static readonly Regex Token = new Regex(@"\G\s*(?:""((?:[^""\\]|\\[\s\S])*)""|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(true|false|nil)\b|([={}\[\],;]))");
         private static readonly Regex Name = new Regex(@"\A[\p{L}\p{M}0-9 .’'-]{1,100}\z");
-        private readonly Dictionary<object,object> cache;
+        private readonly string source;
         internal readonly long SnapshotAt;
 
         internal RecipeCache(string path, bool waitForStable) {
@@ -39,11 +39,15 @@ namespace TitanToolsDesktopSync {
             var after = new FileInfo(path);
             if (after.Length != length || after.LastWriteTimeUtc != stamp) throw new IOException("WoW is writing the file. The next check will retry.");
             SnapshotAt = new DateTimeOffset(stamp).ToUnixTimeMilliseconds();
-            string source = Utf8.GetString(bytes);
+            source = Utf8.GetString(bytes);
+        }
+
+        private Dictionary<object,object> ReadRecipes() {
             Match first = Start.Match(source);
             if (!first.Success) throw new InvalidDataException("The save has no TitanTools profession cache.");
-            cache = new Parser(source, first.Index + first.Length).ReadTable(0);
+            var cache = new Parser(source, first.Index + first.Length).ReadTable(0);
             if (AsLong(Get(cache,"version")) != 1) throw new InvalidDataException("This TitanTools cache version is unsupported.");
+            return cache;
         }
 
         internal sealed class Character {
@@ -52,12 +56,13 @@ namespace TitanToolsDesktopSync {
         }
 
         internal Character[] Characters() {
-            return Table(cache,"owners").Where(p => p.Key is string && !String.IsNullOrWhiteSpace(Text(AsTable(p.Value),"name")))
+            return Table(ReadRecipes(),"owners").Where(p => p.Key is string && !String.IsNullOrWhiteSpace(Text(AsTable(p.Value),"name")))
                 .Select(p => new Character {Id=(string)p.Key,Name=Text(AsTable(p.Value),"name")})
                 .OrderBy(c => c.Name,StringComparer.CurrentCultureIgnoreCase).ToArray();
         }
 
         internal string Export(string ownerId, out int count, bool includeGuildCache = true) {
+            var cache = ReadRecipes();
             var owner = AsTable(Get(Table(cache,"owners"),ownerId));
             string ownerName = Text(owner,"name");
             if (String.IsNullOrWhiteSpace(ownerName)) throw new InvalidDataException("The selected character is missing from the save.");
@@ -153,7 +158,7 @@ namespace TitanToolsDesktopSync {
                 if(Symbol!=symbol) throw new InvalidDataException("Unexpected TitanTools save delimiter.");
                 Next();
             }
-            internal Dictionary<object,object> ReadTable(int depth) {
+            internal Dictionary<object,object> ReadTable(int depth, ISet<string> selected = null) {
                 if(depth>20) throw new InvalidDataException("The TitanTools cache is too deeply nested.");
                 Eat("{");
                 var values=new Dictionary<object,object>();
@@ -163,12 +168,29 @@ namespace TitanToolsDesktopSync {
                     if(Symbol=="[") { Eat("["); key=Value(depth+1); Eat("]"); Eat("="); }
                     else key=position++;
                     if(!(key is string || key is long) || values.ContainsKey(key)) throw new InvalidDataException("Invalid or duplicate TitanTools cache key.");
-                    values[key]=Value(depth+1);
+                    if(selected == null || key is string && selected.Contains((string)key)) values[key]=Value(depth+1);
+                    else SkipValue(depth+1);
                     if(Symbol=="," || Symbol==";") Next();
                     else if(Symbol!="}") throw new InvalidDataException("Missing TitanTools field delimiter.");
                 }
                 if(depth!=0) Next();
                 return values;
+            }
+            private void SkipValue(int depth) {
+                if(depth>20) throw new InvalidDataException("The TitanTools cache is too deeply nested.");
+                if(Symbol=="{") {
+                    Eat("{");
+                    while(Symbol!="}") {
+                        if(Symbol=="[") { Eat("["); SkipValue(depth+1); Eat("]"); Eat("="); }
+                        SkipValue(depth+1);
+                        if(Symbol=="," || Symbol==";") Next();
+                        else if(Symbol!="}") throw new InvalidDataException("Missing TitanTools field delimiter.");
+                    }
+                    Eat("}");
+                } else {
+                    if(Symbol.Length>0) throw new InvalidDataException("Unsupported TitanTools cache value.");
+                    Next();
+                }
             }
             private object Value(int depth) {
                 if(Symbol=="{") return ReadTable(depth);

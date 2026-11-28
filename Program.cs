@@ -42,6 +42,7 @@ namespace TitanToolsDesktopSync {
         public string profileId {get;set;}
         public string protectedKey {get;set;}
         public bool includeGuildCache {get;set;}
+        public bool includeLootHistory {get;set;}
     }
     internal sealed class Report {
         public long snapshotAt {get;set;}
@@ -50,6 +51,17 @@ namespace TitanToolsDesktopSync {
         public string lastSuccess {get;set;}
         public string error {get;set;}
         public SyncResult result {get;set;}
+        public LootReport loot {get;set;}
+    }
+    internal sealed class LootReport {
+        public string fingerprint {get;set;}
+        public string error {get;set;}
+        public string lastSuccess {get;set;}
+        public LootResult result {get;set;}
+    }
+    internal sealed class LootResult {
+        public int added {get;set;}
+        public int duplicates {get;set;}
     }
     internal sealed class SyncResult {
         public int saved {get;set;}
@@ -127,70 +139,152 @@ namespace TitanToolsDesktopSync {
             if(settings==null) return 0;
             var previous=ReadReport() ?? new Report();
             if(previous.profileId!=settings.profileId) previous=new Report {profileId=settings.profileId};
-            try {
-                var cache=new RecipeCache(settings.source,true);
+            string lastReport=Json().Serialize(previous);
+            RecipeCache cache=null;
+            string sourceError=TrySync(delegate { cache=new RecipeCache(settings.source,true); });
+            if(sourceError!=null) {
+                previous.error=sourceError;
+                if(Json().Serialize(previous)!=lastReport) Save(ReportFile,previous);
+                return 1;
+            }
+            string token=null;
+            Func<string> key=()=>token ?? (token=Unprotect(settings.protectedKey));
+            if(!String.IsNullOrEmpty(settings.owner)) previous.error=TrySync(delegate {
                 int count;
                 string text=cache.Export(settings.owner,out count,settings.includeGuildCache);
                 string hash=Fingerprint(text);
                 if(previous.error==null && previous.fingerprint==hash) {
-                    if(previous.snapshotAt==cache.SnapshotAt) return 0;
+                    if(previous.snapshotAt==cache.SnapshotAt) return;
                     if(previous.result!=null && previous.result.held==0 && previous.result.skipped.Length==0) {
-                        previous.snapshotAt=cache.SnapshotAt; Save(ReportFile,previous); return 0;
+                        previous.snapshotAt=cache.SnapshotAt;
+                        return;
                     }
                 }
-                var answer=Send(text,cache.SnapshotAt,Unprotect(settings.protectedKey));
-                Save(ReportFile,new Report {snapshotAt=cache.SnapshotAt,fingerprint=hash,profileId=settings.profileId,
-                    result=answer,lastSuccess=DateTimeOffset.UtcNow.ToString("o",CultureInfo.InvariantCulture)});
-                return 0;
-            } catch(UnauthorizedAccessException) { previous.error="Windows could not read the selected file. Check its location and access."; }
-              catch(CryptographicException) { previous.error="Windows cannot read this device key. Pair the app again under this Windows account."; }
-              catch(HttpRequestException) { previous.error="The Tracker could not be reached. The next check will retry."; }
-              catch(TaskCanceledException) { previous.error="The Tracker took too long to reply. The next check will retry."; }
-              catch(InvalidDataException error) { previous.error=error.Message; }
-              catch(IOException error) { previous.error=error.Message; }
-            Save(ReportFile,previous);
-            return 1;
+                previous.result=Send(text,cache.SnapshotAt,key());
+                previous.snapshotAt=cache.SnapshotAt;
+                previous.fingerprint=hash;
+                previous.lastSuccess=ReportTime();
+            });
+            else previous.error=null;
+            if(settings.includeLootHistory) {
+                var loot=previous.loot ?? (previous.loot=new LootReport());
+                loot.error=TrySync(delegate {
+                    string text=cache.ExportLoot();
+                    if(text==null) return;
+                    string hash=Fingerprint(text);
+                    if(loot.error==null && loot.fingerprint==hash) return;
+                    loot.result=SendLoot(text,key());
+                    loot.fingerprint=hash;
+                    loot.lastSuccess=ReportTime();
+                });
+            }
+            if(Json().Serialize(previous)!=lastReport) Save(ReportFile,previous);
+            return previous.error!=null || (settings.includeLootHistory && previous.loot.error!=null) ? 1 : 0;
         }
+        private static string ReportTime() { return DateTimeOffset.UtcNow.ToString("o",CultureInfo.InvariantCulture); }
+        private static string TrySync(Action action) {
+            try { action(); return null; }
+            catch(UnauthorizedAccessException) { return "Windows could not read the selected file. Check its location and access."; }
+            catch(CryptographicException) { return "Windows cannot read this device key. Pair the app again under this Windows account."; }
+            catch(HttpRequestException) { return "The Tracker could not be reached. The next check will retry."; }
+            catch(TaskCanceledException) { return "The Tracker took too long to reply. The next check will retry."; }
+            catch(InvalidDataException error) { return error.Message; }
+            catch(DecoderFallbackException) { return "The TitanTools save contains invalid text."; }
+            catch(IOException error) { return error.Message; }
+        }
+        private const string RecipeRoute="api/profession-sync", LootRoute=RecipeRoute+"/loot-history";
         internal static SyncResult Send(string text,long time,string key,HttpMessageHandler handler=null) {
+            using(var client=Connect(key,handler)) {
+                var answer=Send<SyncResult>(client,RecipeRoute,new {text=text,snapshotAt=time},key);
+                if(answer==null || answer.skipped==null || answer.saved<0 || answer.held<0 || answer.unchanged<0)
+                    throw new InvalidDataException("The Tracker returned an invalid recipe sync report.");
+                return answer;
+            }
+        }
+        internal static LootResult SendLoot(string text,string key,HttpMessageHandler handler=null) {
+            using(var client=Connect(key,handler)) {
+                using(var request=NewRequest(HttpMethod.Get,LootRoute,key))
+                using(var reply=client.SendAsync(request).GetAwaiter().GetResult()) {
+                    CheckStatus(reply,true);
+                    if(reply.StatusCode!=HttpStatusCode.NoContent) throw new InvalidDataException("The Tracker did not confirm permission to sync loot history.");
+                }
+                var answer=Send<LootResult>(client,LootRoute,new {text=text},key);
+                if(answer==null || answer.added<0 || answer.added>500 || answer.duplicates<0 || answer.duplicates>500
+                    || answer.added+answer.duplicates<1 || answer.added+answer.duplicates>500)
+                    throw new InvalidDataException("The Tracker returned an invalid loot sync report.");
+                return answer;
+            }
+        }
+        private static HttpClient Connect(string key,HttpMessageHandler handler) {
             if(!ValidKey(key)) throw new InvalidDataException("The device key is invalid. Pair the app again.");
             if(handler==null) {
                 ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
                 handler=new HttpClientHandler {AllowAutoRedirect=false,UseCookies=false,UseDefaultCredentials=false};
             }
-            using(var client=new HttpClient(handler) {Timeout=TimeSpan.FromSeconds(20),MaxResponseContentBufferSize=1024*1024})
-            using(var request=new HttpRequestMessage(HttpMethod.Post,Website+"api/profession-sync")) {
-                request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
-                request.Content=new StringContent(Json().Serialize(new {text=text,snapshotAt=time}),Encoding.UTF8,"application/json");
+            return new HttpClient(handler) {Timeout=TimeSpan.FromSeconds(20),MaxResponseContentBufferSize=1024*1024};
+        }
+        private static HttpRequestMessage NewRequest(HttpMethod method,string route,string key) {
+            var request=new HttpRequestMessage(method,Website+route);
+            request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
+            return request;
+        }
+        private static T Send<T>(HttpClient client,string route,object body,string key) {
+            using(var request=NewRequest(HttpMethod.Post,route,key)) {
+                request.Content=new StringContent(Json().Serialize(body),Encoding.UTF8,"application/json");
                 using(var reply=client.SendAsync(request).GetAwaiter().GetResult()) {
-                    if(!reply.IsSuccessStatusCode) {
-                        string error;
-                        switch((int)reply.StatusCode) {
-                            case 401:error="This device key has been revoked or is no longer valid.";break;
-                            case 403:error="Your current guild access is required to sync recipes.";break;
-                            case 409:error="Wait for WoW to write a newer save, then try again.";break;
-                            case 429:case 503:error="The Tracker is busy. The next scheduled check will retry.";break;
-                            default:error="Tracker sync returned HTTP "+(int)reply.StatusCode+".";break;
-                        }
-                        throw new InvalidDataException(error);
-                    }
-                    var answer=Json().Deserialize<SyncResult>(reply.Content.ReadAsStringAsync().GetAwaiter().GetResult());
-                    if(answer==null || answer.skipped==null || answer.saved<0 || answer.held<0 || answer.unchanged<0)
-                        throw new InvalidDataException("The Tracker returned an invalid recipe sync report.");
-                    return answer;
+                    CheckStatus(reply,route==LootRoute);
+                    try { return Json().Deserialize<T>(reply.Content.ReadAsStringAsync().GetAwaiter().GetResult()); }
+                    catch(ArgumentException) { throw new InvalidDataException("The Tracker returned an invalid sync report."); }
+                    catch(InvalidOperationException) { throw new InvalidDataException("The Tracker returned an invalid sync report."); }
                 }
             }
         }
+        private static void CheckStatus(HttpResponseMessage reply,bool loot) {
+            if(reply.IsSuccessStatusCode) return;
+            string error;
+            switch((int)reply.StatusCode) {
+                case 401:error="This device key has been revoked or is no longer valid.";break;
+                case 403:error=loot ? "The guild owner must allow loot history sync for this collector key." : "Your current guild access is required to sync recipes.";break;
+                case 404:case 405:error=loot ? "The Tracker has not enabled loot history uploads yet." : "Tracker sync returned HTTP "+(int)reply.StatusCode+".";break;
+                case 409:error="Wait for WoW to write a newer save, then try again.";break;
+                case 429:case 503:error="The Tracker is busy. The next scheduled check will retry.";break;
+                default:error="Tracker sync returned HTTP "+(int)reply.StatusCode+".";break;
+            }
+            throw new InvalidDataException(error);
+        }
 
-        internal static void Pair(string source,string owner,string key,bool includeGuildCache) {
-            var settings=new Settings {source=source,owner=owner,protectedKey=Protect(key),profileId=Guid.NewGuid().ToString("N"),includeGuildCache=includeGuildCache};
+        internal static void Pair(string source,string owner,string key,bool includeGuildCache,bool includeLootHistory) {
+            var settings=new Settings {source=source,owner=owner,protectedKey=Protect(key),profileId=Guid.NewGuid().ToString("N"),includeGuildCache=includeGuildCache,includeLootHistory=includeLootHistory};
             Install(settings);
+        }
+        internal static void SetLootSync(bool enabled) {
+            bool saved=false;
+            WithLock(delegate {
+                var settings=ReadSettings();
+                if(settings==null) throw new InvalidOperationException("Pair this PC before applying sync options.");
+                CopyApp();
+                settings.includeLootHistory=enabled;
+                Save(SettingsFile,settings);
+                saved=true;
+                return 0;
+            });
+            if(!saved) throw new InvalidOperationException("A sync is already running. Try again in a few seconds.");
+        }
+        private static void CopyApp() {
+            string running=Application.ExecutablePath;
+            if(String.Equals(running,Executable,StringComparison.OrdinalIgnoreCase)) return;
+            string temp=Executable+"."+Guid.NewGuid().ToString("N");
+            try {
+                File.Copy(running,temp);
+                if(File.Exists(Executable)) File.Replace(temp,Executable,null);
+                else File.Move(temp,Executable);
+            } finally { if(File.Exists(temp)) File.Delete(temp); }
         }
         internal static void Install(Settings settings=null) {
             bool ran=false;
             WithLock(delegate {
                 Directory.CreateDirectory(Folder);
-                string running=Application.ExecutablePath;
-                if(!String.Equals(running,Executable,StringComparison.OrdinalIgnoreCase)) File.Copy(running,Executable,true);
+                CopyApp();
                 Scheduler.Register(Executable,TaskName);
                 if(settings!=null) Save(SettingsFile,settings);
                 ran=true;
@@ -227,7 +321,7 @@ namespace TitanToolsDesktopSync {
             service.Connect();
             dynamic definition=service.NewTask(0);
             string user=WindowsIdentity.GetCurrent().Name;
-            definition.RegistrationInfo.Description="Sync fresh saved WoW recipe lists with the TitanTools Profession Hub.";
+            definition.RegistrationInfo.Description="Sync saved TitanTools recipes and authorised loot history with the Titan Guild Tracker.";
             definition.Principal.UserId=user;
             definition.Principal.LogonType=3;
             definition.Principal.RunLevel=0;
@@ -261,6 +355,8 @@ namespace TitanToolsDesktopSync {
         private readonly Button toggle=new Button {Text="Pause / resume",AutoSize=true};
         private readonly Button upgrade=new Button {Text="Install quiet background sync",AutoSize=true};
         private readonly CheckBox collector=new CheckBox {Text="Include guild reports (collector keys)",AutoSize=true};
+        private readonly CheckBox loot=new CheckBox {Text="Include guild loot history (collector keys)",AutoSize=true};
+        private readonly Button saveLoot=new Button {Text="Save loot setting",AutoSize=true,Enabled=false};
 
         internal Setup() {
             Text="TitanTools Desktop Sync";
@@ -268,10 +364,10 @@ namespace TitanToolsDesktopSync {
             StartPosition=FormStartPosition.CenterScreen;
             ClientSize=new Size(620,475);
             MinimumSize=new Size(480,430);
-            var layout=new TableLayoutPanel {ColumnCount=2,RowCount=11,AutoScroll=true,Dock=DockStyle.Fill,Padding=new Padding(18)};
+            var layout=new TableLayoutPanel {ColumnCount=2,RowCount=12,AutoScroll=true,Dock=DockStyle.Fill,Padding=new Padding(18)};
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            for(int row=0;row<10;row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            for(int row=0;row<11;row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             var heading=new Label {Text="Keep the guild recipe directory up to date",Font=new Font(Font,FontStyle.Bold),AutoSize=true,Padding=new Padding(0,0,0,10)};
             layout.Controls.Add(heading,0,0);layout.SetColumnSpan(heading,2);
@@ -284,13 +380,16 @@ namespace TitanToolsDesktopSync {
             var link=new LinkLabel {Text="Request or collect a key in Profession Hub",AutoSize=true,Padding=new Padding(3,3,0,5)};
             layout.Controls.Add(link,1,5);
             layout.Controls.Add(collector,1,6);
+            var lootRow=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Fill,WrapContents=true};
+            lootRow.Controls.AddRange(new Control[]{loot,saveLoot});
+            layout.Controls.Add(lootRow,1,7);
             var actions=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Fill,WrapContents=true};
             actions.Controls.AddRange(new Control[]{pair,sync,toggle,upgrade});
-            layout.Controls.Add(actions,0,7);layout.SetColumnSpan(actions,2);
-            layout.Controls.Add(status,0,8);layout.SetColumnSpan(status,2);
+            layout.Controls.Add(actions,0,8);layout.SetColumnSpan(actions,2);
+            layout.Controls.Add(status,0,9);layout.SetColumnSpan(status,2);
             var caption=new Label {Text="Last sync report",AutoSize=true};
-            layout.Controls.Add(caption,0,9);layout.SetColumnSpan(caption,2);
-            layout.Controls.Add(report,0,10);layout.SetColumnSpan(report,2);
+            layout.Controls.Add(caption,0,10);layout.SetColumnSpan(caption,2);
+            layout.Controls.Add(report,0,11);layout.SetColumnSpan(report,2);
             Controls.Add(layout);
             source.SelectedIndexChanged+=delegate { LoadCharacters(); };
             browse.Click+=delegate {
@@ -302,10 +401,17 @@ namespace TitanToolsDesktopSync {
             pair.Click+=async delegate {
                 var selected=character.SelectedItem as RecipeCache.Character;
                 string file=source.SelectedItem as string, token=key.Text.Trim();
-                if(selected==null || !RecipeSync.ValidKey(token)){ShowError("Choose a save and character, then paste the device key from Profession Hub.");return;}
+                if(file==null || selected==null && !loot.Checked || !RecipeSync.ValidKey(token)) {
+                    ShowError("Choose a save and character, or enable loot history for a loot-only collector. Then enter an approved device key.");return;
+                }
                 bool includeGuildCache=collector.Checked;
+                bool includeLootHistory=loot.Checked;
                 key.Clear();
-                await RunAction(delegate { RecipeSync.Pair(file,selected.Id,token,includeGuildCache);RecipeSync.Run(); });
+                await RunAction(delegate { RecipeSync.Pair(file,selected==null?null:selected.Id,token,includeGuildCache,includeLootHistory);RecipeSync.Run(); });
+            };
+            saveLoot.Click+=async delegate {
+                bool enabled=loot.Checked;
+                await RunAction(delegate { RecipeSync.SetLootSync(enabled); });
             };
             sync.Click+=async delegate { await RunAction(delegate { RecipeSync.Run(); }); };
             toggle.Click+=async delegate { await RunAction(delegate { Scheduler.Toggle(Scheduler.Status().Contains("paused")); }); };
@@ -334,6 +440,7 @@ namespace TitanToolsDesktopSync {
                 var existing=RecipeSync.ReadSettings();
                 if(existing!=null && File.Exists(existing.source)) {
                     collector.Checked=existing.includeGuildCache;
+                    loot.Checked=existing.includeLootHistory;
                     SelectSource(existing.source);
                     foreach(RecipeCache.Character option in character.Items) if(option.Id==existing.owner){character.SelectedItem=option;break;}
                 } else if(source.Items.Count>0) source.SelectedIndex=0;
@@ -348,10 +455,10 @@ namespace TitanToolsDesktopSync {
             } catch(Exception error){ShowError(error.Message);}
         }
         private async Task RunAction(Action action) {
-            pair.Enabled=sync.Enabled=toggle.Enabled=upgrade.Enabled=false;
-            try { await Task.Run(action);RefreshReport(); }
-            catch(Exception error) { ShowError(error.Message); }
-            finally { pair.Enabled=sync.Enabled=toggle.Enabled=upgrade.Enabled=true; }
+            pair.Enabled=sync.Enabled=toggle.Enabled=upgrade.Enabled=saveLoot.Enabled=loot.Enabled=false;
+            try { await Task.Run(action); RefreshReport(); }
+            catch(Exception error) { RefreshReport(); ShowError(error.Message); }
+            finally { pair.Enabled=loot.Enabled=true; }
         }
         private void RefreshReport() {
             try {
@@ -361,7 +468,7 @@ namespace TitanToolsDesktopSync {
                     : "This PC is already paired. Enter a key only to replace it.";
                 status.Text=Scheduler.Status();
                 var latest=RecipeSync.ReadReport();
-                sync.Enabled=toggle.Enabled=upgrade.Enabled=existing!=null;
+                sync.Enabled=toggle.Enabled=upgrade.Enabled=saveLoot.Enabled=existing!=null;
                 if(latest==null){report.Text="No sync report yet.";return;}
                 var text=new StringBuilder();
                 if(!String.IsNullOrEmpty(latest.error)) text.AppendLine(latest.error);
@@ -369,6 +476,14 @@ namespace TitanToolsDesktopSync {
                     text.AppendLine("Last upload "+DateTimeOffset.Parse(latest.lastSuccess,CultureInfo.InvariantCulture).ToLocalTime().ToString("g"));
                     text.AppendLine(latest.result.saved+" saved, "+latest.result.unchanged+" unchanged, "+latest.result.held+" held for review.");
                     foreach(var row in latest.result.skipped) text.AppendLine(row.character+" · "+ProfessionName(row.profession)+" · "+row.reason);
+                }
+                if(existing!=null && existing.includeLootHistory) {
+                    var lootReport=latest.loot;
+                    if(lootReport!=null && lootReport.error!=null) text.AppendLine("Loot history: "+lootReport.error);
+                    if(lootReport!=null && lootReport.result!=null) {
+                        text.AppendLine("Loot history: "+lootReport.result.added+" added, "+lootReport.result.duplicates+" already on the site.");
+                        text.AppendLine("Last loot upload "+DateTimeOffset.Parse(lootReport.lastSuccess,CultureInfo.InvariantCulture).ToLocalTime().ToString("g"));
+                    } else if(lootReport==null || lootReport.error==null) text.AppendLine("Loot history: waiting for an upload.");
                 }
                 report.Text=text.ToString();
             } catch(Exception error){ShowError(error.Message);}
