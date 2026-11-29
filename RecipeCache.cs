@@ -56,6 +56,7 @@ namespace TitanToolsDesktopSync {
         }
 
         internal Character[] Characters() {
+            if (!Start.IsMatch(source)) return new Character[0];
             return Table(ReadRecipes(),"owners").Where(p => p.Key is string && !String.IsNullOrWhiteSpace(Text(AsTable(p.Value),"name")))
                 .Select(p => new Character {Id=(string)p.Key,Name=Text(AsTable(p.Value),"name")})
                 .OrderBy(c => c.Name,StringComparer.CurrentCultureIgnoreCase).ToArray();

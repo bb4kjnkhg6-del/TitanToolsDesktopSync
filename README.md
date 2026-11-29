@@ -13,8 +13,8 @@ The first release is unsigned. Windows may show an unknown publisher warning. Th
 
 ## Get started
 
-1. Sign in to the Tracker with the Discord account you use in Titan. Open **Settings → Misc → TitanTools Desktop Sync** or use the device request link above. Request a device key and return to collect it after the guild owner approves it.
-2. Run **TitanToolsDesktopSync.exe**. Select the TitanTools save and character. **Browse** if your WoW install is somewhere else. Select the file called TitanTools.lua inside your WoW account’s SavedVariables folder.
+1. Sign in to the Tracker with the Discord account you use in Titan. Open **Settings → Misc → TitanTools Desktop Sync** and select **Get device key**. Guild members with an approved Raider List link receive a key immediately.
+2. Run **TitanToolsDesktopSync.exe** and select your WoW account. Choose a character if the account has multiple saved recipe profiles. Use **Browse** to choose the account folder for a custom WoW installation.
 3. Paste the key into the app and choose **Pair and enable**. The key is shown once. Keep it private and out of screenshots or support requests.
 4. Check the first report. WoW writes the file on logout, exit or /reload. The app checks every five minutes while you’re signed in to Windows, including with its window closed.
 
@@ -30,9 +30,9 @@ The Tracker saves new and additive lists. It flags characters from guild collect
 
 Keys requested by members can update only characters linked to the requesting Tracker account. The app sends the selected character’s recipes by default. For an owner-managed guild collector, select **Include guild reports** during pairing to submit other cached guild lists. Use a separate key for each device you authorise.
 
-### Optional guild loot history
+### Guild loot history
 
-The guild owner can choose **Allow loot history sync** for an owner-managed collector in **Officer Hub → TitanTools imports → Recipe sync**. On that PC, select **Include guild loot history**. If the PC is already paired, select **Save loot setting** to keep using its current key. The app checks permission before each loot upload. Uncheck and save to opt out, or pause background sync to stop all scheduled uploads.
+Desktop Sync includes guild loot history for the selected WoW account. It checks that your key can upload before sending loot. Pause background sync to stop all scheduled uploads. If you replace a member device key in the Tracker, the old key stops working and the new key is shown once.
 
 Desktop Sync sends up to 500 eligible delivered awards from the selected addon save in TitanTools History format. The Tracker merges them into Loot History and ignores duplicates, including awards already added by an officer. Removing a local award does not delete it from the Tracker. **Legacy Loot History Import** in Officer Hub accepts a History code from TitanTools → Raid Loot → Settings → Export → History.
 
