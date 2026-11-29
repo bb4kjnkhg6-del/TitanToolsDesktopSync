@@ -13,19 +13,12 @@ The first release is unsigned. Windows may show an unknown publisher warning. Th
 
 ## Get started
 
-1. Sign in to the Tracker with the Discord account you use in Titan. Open **Profession Hub → Desktop sync** and request a device key. Wait for the guild owner to approve it, then return to collect it.
-2. Run **TitanToolsDesktopSync.exe**. Select the TitanTools save and character. **Browse** if your WoW install is somewhere else. Select the file called TitanTools.lua inside your WoW account’s SavedVariables folder.
+1. Sign in to the Tracker with the Discord account you use in Titan. Open **Settings → Misc → TitanTools Desktop Sync** and select **Get device key**. Guild members with an approved Raider List link receive a key immediately.
+2. Run **TitanToolsDesktopSync.exe** and select your WoW account. Choose a character if the account has multiple saved recipe profiles. Use **Browse** to choose the account folder for a custom WoW installation.
 3. Paste the key into the app and choose **Pair and enable**. The key is shown once. Keep it private and out of screenshots or support requests.
 4. Check the first report. WoW writes the file on logout, exit or /reload. The app checks every five minutes while you’re signed in to Windows, including with its window closed.
 
-## Start, pause or stop
-
-- **Opt in.** Launching the app opens setup. Enter an approved key and choose **Pair and enable** to turn on automatic sync.
-- **Close the window.** Your current automatic sync setting stays in effect. If sync is on, Windows keeps running the five-minute check while you are signed in.
-- **Pause or resume.** Open the app and select **Pause / resume**. The status line tells you whether automatic sync is paused or on. You can leave it paused indefinitely, including after closing the app. **Sync now** is available for a manual upload.
-- **Disconnect permanently.** Ask the guild owner to revoke the device key. To remove the local app, pause sync, remove the TitanTools Profession Sync task in Windows Task Scheduler, and remove the TitanToolsRecipeSync folder from your local app data.
-
-Existing users of the PowerShell setup can choose **Install quiet background sync** to retain their existing device key and switch to the native background app.
+Existing users of the PowerShell setup can start the app and choose **Install quiet background sync**. It uses the existing device key and replaces the background launch task. **Pause / resume** controls the schedule. To uninstall, pause the app, remove its task in Windows Task Scheduler, and remove the TitanToolsRecipeSync folder from your local app data. Ask the guild owner to revoke your key.
 
 ## Data and controls
 
@@ -33,9 +26,15 @@ Once paired, **This PC is already paired** appears by the empty key field. Open 
 
 Only the character names, profession IDs and recipe IDs needed by the directory are uploaded to the Tracker over HTTPS. The app reads the local file as data and does not execute Lua. It does not collect analytics. Windows encrypts the stored key for your Windows user. The guild owner can revoke it.
 
-The Tracker saves new and additive lists. It reports unmatched or ambiguous characters and holds proposed removals for the guild owner. If a character is unmatched, check their roster entry with an officer. Unchanged files are skipped.
+The Tracker saves new and additive lists. It flags characters from guild collector uploads that are missing from the Raider List, and skips ambiguous matches. The guild owner reviews proposed removals under **Officer Hub → TitanTools imports → Recipe sync**. Unchanged files are skipped.
 
 Keys requested by members can update only characters linked to the requesting Tracker account. The app sends the selected character’s recipes by default. For an owner-managed guild collector, select **Include guild reports** during pairing to submit other cached guild lists. Use a separate key for each device you authorise.
+
+### Guild loot history
+
+Desktop Sync includes guild loot history for the selected WoW account. It checks that your key can upload before sending loot. Pause background sync to stop all scheduled uploads. If you replace a member device key in the Tracker, the old key stops working and the new key is shown once.
+
+Desktop Sync sends up to 500 eligible delivered awards from the selected addon save in TitanTools History format. The Tracker merges them into Loot History and ignores duplicates, including awards already added by an officer. Removing a local award does not delete it from the Tracker. **Legacy Loot History Import** in Officer Hub accepts a History code from TitanTools → Raid Loot → Settings → Export → History.
 
 ## Build and verify
 
