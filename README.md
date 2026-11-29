@@ -4,7 +4,7 @@
 
 ## Download
 
-- [Latest Windows release](https://github.com/bb4kjnkhg6-del/TitanToolsDesktopSync/releases/latest)
+- [Latest Windows release](https://github.com/helloiam-ben/TitanToolsDesktopSync/releases/latest)
 - [Profession Hub and device requests](https://forever.titan-guild.com.au/#profession-sync)
 
 The app uses the .NET Framework that ships with Windows 10 22H2 and Windows 11. It does not need Node, PowerShell modules, browser extensions, an administrator account, or a running browser. Windows and Task Scheduler must allow you to run desktop apps and create a task for your own account. The build is tested on Windows 11 x64. Other Windows versions and architectures have not been tested on real hardware.
@@ -40,4 +40,4 @@ Desktop Sync sends up to 500 eligible delivered awards from the selected addon s
 
 On Windows, run Build.ps1 from this repository. Add the -Verify switch to compile and run the offline checks. Building uses the system Windows .NET Framework compiler. The app binaries are separate from the test binary.
 
-If you find a security issue, use [private vulnerability reporting](https://github.com/bb4kjnkhg6-del/TitanToolsDesktopSync/security/advisories/new) if available. Keep real SavedVariables, device keys and guild data out of issues.
+If you find a security issue, use [private vulnerability reporting](https://github.com/helloiam-ben/TitanToolsDesktopSync/security/advisories/new) if available. Keep real SavedVariables, device keys and guild data out of issues.
