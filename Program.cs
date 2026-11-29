@@ -18,8 +18,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("TitanTools Desktop Sync")]
 [assembly: AssemblyProduct("TitanTools Desktop Sync")]
-[assembly: AssemblyVersion("1.2.0.2")]
-[assembly: AssemblyFileVersion("1.2.0.2")]
+[assembly: AssemblyVersion("1.2.0.3")]
+[assembly: AssemblyFileVersion("1.2.0.3")]
 
 namespace TitanToolsDesktopSync {
     internal static class Program {
@@ -27,12 +27,13 @@ namespace TitanToolsDesktopSync {
         private static int Main(string[] args) {
             // Retired versions registered this argument in Task Scheduler.
             if (Array.IndexOf(args,"--background")>=0) return 0;
+            bool fromWindows=Array.IndexOf(args,Startup.WindowsLaunchArgument)>=0;
             using (var instance=new Mutex(false,@"Local\"+RecipeSync.TaskName+" window")) {
                 bool ownsInstance;
                 try { ownsInstance=instance.WaitOne(0); }
                 catch(AbandonedMutexException) { ownsInstance=true; }
                 if(!ownsInstance) {
-                    Setup.ShowExistingWindow();
+                    if(!fromWindows) Setup.ShowExistingWindow();
                     return 0;
                 }
                 try {
@@ -41,7 +42,7 @@ namespace TitanToolsDesktopSync {
                     using (var helmet = Icon.ExtractAssociatedIcon(Application.ExecutablePath))
                     using (var window = new Setup()) {
                         if (helmet != null) window.Icon = helmet;
-                        Application.Run(window);
+                        window.Run(fromWindows && Startup.ShouldStartMinimised());
                     }
                 } finally { instance.ReleaseMutex(); }
             }
@@ -59,6 +60,7 @@ namespace TitanToolsDesktopSync {
     }
     internal sealed class AppPreferences {
         public bool autoSync {get;set;}
+        public bool startMinimised {get;set;}
     }
     internal sealed class Report {
         public long snapshotAt {get;set;}
@@ -106,8 +108,19 @@ namespace TitanToolsDesktopSync {
         internal static Report ReadReport() { return Read<Report>(ReportFile); }
         internal static AppPreferences ReadPreferences() { return Read<AppPreferences>(PreferencesFile) ?? new AppPreferences(); }
         internal static void SetAutoSync(bool enabled) {
+            var preferences=ReadPreferences();
+            preferences.autoSync=enabled;
+            SavePreferences(preferences);
+        }
+        internal static void SetStartMinimised(bool enabled) {
+            var preferences=ReadPreferences();
+            preferences.startMinimised=enabled;
+            Startup.UpgradeCommand();
+            SavePreferences(preferences);
+        }
+        private static void SavePreferences(AppPreferences preferences) {
             Directory.CreateDirectory(Folder);
-            Save(PreferencesFile,new AppPreferences {autoSync=enabled});
+            Save(PreferencesFile,preferences);
         }
         internal static bool ValidKey(string key) { return key!=null && KeyPattern.IsMatch(key); }
         private static T Read<T>(string path) where T:class {
@@ -374,11 +387,24 @@ namespace TitanToolsDesktopSync {
     }
 
     internal static class Startup {
+        internal const string WindowsLaunchArgument="--windows-startup";
         private const string Path=@"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string Name="TitanTools Desktop Sync";
         internal static bool IsEnabled() {
-            using(var run=Registry.CurrentUser.OpenSubKey(Path))
-                return run!=null && String.Equals(run.GetValue(Name) as string,Command(),StringComparison.OrdinalIgnoreCase);
+            using(var run=Registry.CurrentUser.OpenSubKey(Path)) {
+                string value=run==null ? null : run.GetValue(Name) as string;
+                return SameCommand(value,Command()) || SameCommand(value,LegacyCommand());
+            }
+        }
+        internal static bool ShouldStartMinimised() {
+            try { return IsEnabled() && RecipeSync.ReadPreferences().startMinimised; }
+            catch(Exception) { return false; } // A corrupt or unreadable preference falls back to the visible window.
+        }
+        internal static void UpgradeCommand() {
+            using(var run=Registry.CurrentUser.OpenSubKey(Path,true)) {
+                if(run!=null && SameCommand(run.GetValue(Name) as string,LegacyCommand()))
+                    run.SetValue(Name,Command(),RegistryValueKind.String);
+            }
         }
         internal static void SetEnabled(bool enabled) {
             if(enabled) RecipeSync.UpdateInstalledApp();
@@ -387,7 +413,11 @@ namespace TitanToolsDesktopSync {
                 else if(run!=null) run.DeleteValue(Name,false);
             }
         }
-        private static string Command() { return "\"" + RecipeSync.Executable + "\""; }
+        private static bool SameCommand(string value,string command) {
+            return String.Equals(value,command,StringComparison.OrdinalIgnoreCase);
+        }
+        private static string LegacyCommand() { return "\"" + RecipeSync.Executable + "\""; }
+        private static string Command() { return LegacyCommand() + " " + WindowsLaunchArgument; }
     }
 
     internal static class LegacySchedule {

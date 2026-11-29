@@ -53,6 +53,7 @@ namespace TitanToolsDesktopSync {
         private readonly ToolStripMenuItem trayStart = new ToolStripMenuItem("Start background sync");
         private readonly ToolStripMenuItem trayStop = new ToolStripMenuItem("Stop background sync");
         private readonly CheckBox launchAtStartup = PreferenceBox("Launch TitanTools Desktop Sync with Windows startup");
+        private readonly CheckBox startMinimised = PreferenceBox("Start minimised in tray");
         private readonly CheckBox startOnLaunch = PreferenceBox("Start Background Sync automatically when TitanTools Desktop Sync launches");
         private readonly Panel viewport = new Panel { Dock = DockStyle.Fill, BackColor = Canvas };
         private readonly PictureBox helmet = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, Dock = DockStyle.Fill };
@@ -65,6 +66,7 @@ namespace TitanToolsDesktopSync {
         private int reportPageSize = 8;
         private Settings settings;
         private bool sourcesLoaded, busy, accountReadable, fitQueued, loadingPreferences, closing;
+        private bool sessionInitialised;
         private bool restartSync;
         private System.Threading.CancellationTokenSource syncCancellation;
         private Task activeSync;
@@ -114,18 +116,41 @@ namespace TitanToolsDesktopSync {
             if (settings != null) ShowDashboard();
             reportTimer.Tick += delegate { if (!busy && settings != null) RefreshDashboard(); };
             syncTimer.Tick += delegate { BeginSync(); };
-            Shown += delegate {
-                reportTimer.Start();
-                if (settings == null) return;
-                bool autoStart = false;
-                RunAction(delegate {
-                    LegacySchedule.Disable();
-                    RecipeSync.UpdateInstalledApp();
-                    autoStart = RecipeSync.ReadPreferences().autoSync;
-                }, delegate {
-                    if (autoStart) SetBackgroundSync(true);
-                });
-            };
+            Shown += delegate { InitialiseSession(); };
+        }
+
+        internal void Run(bool startInTray) {
+            if (!startInTray) {
+                Application.Run(this);
+                return;
+            }
+            using (var lifetime = new ApplicationContext()) {
+                FormClosed += delegate { lifetime.ExitThread(); };
+                StartInTray();
+                Application.Run(lifetime);
+            }
+        }
+
+        private void StartInTray() {
+            if (!IsHandleCreated) CreateHandle();
+            tray.Icon = Icon;
+            tray.Visible = true;
+            BeginInvoke((Action)InitialiseSession);
+        }
+
+        private void InitialiseSession() {
+            if (sessionInitialised || closing) return;
+            sessionInitialised = true;
+            reportTimer.Start();
+            if (settings == null) return;
+            bool autoStart = false;
+            RunAction(delegate {
+                LegacySchedule.Disable();
+                RecipeSync.UpdateInstalledApp();
+                autoStart = RecipeSync.ReadPreferences().autoSync;
+            }, delegate {
+                if (autoStart) SetBackgroundSync(true);
+            });
         }
 
         protected override void Dispose(bool disposing) {
@@ -491,6 +516,9 @@ namespace TitanToolsDesktopSync {
         private void BuildSettings() {
             Add(settingsPage, Heading("Settings"));
             Add(settingsPage, launchAtStartup);
+            startMinimised.Margin = new Padding(22, 1, 0, 7);
+            startMinimised.Visible = false;
+            Add(settingsPage, startMinimised);
             Add(settingsPage, startOnLaunch);
             AddNavigation(settingsPage, changeSetup, setupPage, delegate {
                 HideKeyEditor();
@@ -507,6 +535,10 @@ namespace TitanToolsDesktopSync {
             };
             launchAtStartup.CheckedChanged += delegate {
                 SavePreference(launchAtStartup, Startup.SetEnabled);
+                startMinimised.Visible = launchAtStartup.Checked;
+            };
+            startMinimised.CheckedChanged += delegate {
+                SavePreference(startMinimised, RecipeSync.SetStartMinimised);
             };
             startOnLaunch.CheckedChanged += delegate {
                 SavePreference(startOnLaunch, RecipeSync.SetAutoSync);
@@ -551,7 +583,10 @@ namespace TitanToolsDesktopSync {
             loadingPreferences = true;
             try {
                 launchAtStartup.Checked = Startup.IsEnabled();
-                startOnLaunch.Checked = RecipeSync.ReadPreferences().autoSync;
+                startMinimised.Visible = launchAtStartup.Checked;
+                var preferences = RecipeSync.ReadPreferences();
+                startMinimised.Checked = preferences.startMinimised;
+                startOnLaunch.Checked = preferences.autoSync;
                 changeSetup.Enabled = settings != null;
             } catch (Exception error) { Tell(error.Message); }
             finally { loadingPreferences = false; }
@@ -934,6 +969,7 @@ namespace TitanToolsDesktopSync {
             foreach (Label label in intro.Controls.OfType<Label>().Concat(new[] { notice, state, stateHint }))
                 label.MaximumSize = new Size(lineWidth, 0);
             launchAtStartup.MaximumSize = startOnLaunch.MaximumSize = new Size(lineWidth, 0);
+            startMinimised.MaximumSize = new Size(Math.Max(1, lineWidth - startMinimised.Margin.Left), 0);
             if (ClientSize.Width != width) {
                 ClientSize = new Size(width, ClientSize.Height);
                 if (reportText != null) UpdateReport(reportText, true);
