@@ -322,13 +322,13 @@ namespace TitanToolsDesktopSync {
             AddStep("3. Pair this PC", "Choose your WoW account and enter your key. Start background sync when you’re ready.");
             var next = ActionButton("Continue to setup", true);
             next.Click += delegate {
-                ShowPage(pairing);
                 Add(pairAccount, accountFields, 0);
                 ReadAccounts();
+                ShowPage(pairing);
                 account.Focus();
             };
             Add(intro, Actions(next));
-            AddNavigation(intro, introSettings, settingsPage);
+            AddNavigation(intro, introSettings, settingsPage, LoadPreferences);
         }
 
         private void AddStep(string title, string detail) {
@@ -424,7 +424,7 @@ namespace TitanToolsDesktopSync {
             start.Click += delegate { SetBackgroundSync(true); stop.Focus(); };
             stop.Click += delegate { SetBackgroundSync(false); start.Focus(); };
             AddNavigation(dashboard, reportToggle, reportPage);
-            AddNavigation(dashboard, openSettings, settingsPage);
+            AddNavigation(dashboard, openSettings, settingsPage, LoadPreferences);
             BuildReportPage();
             BuildSetupPage();
         }
@@ -464,11 +464,6 @@ namespace TitanToolsDesktopSync {
             Add(keyEditor, Actions(cancel, saveKey));
             keyEditor.Visible = false;
             newKey.TextChanged += delegate { UpdateButtons(); };
-            changeSetup.Click += delegate {
-                HideKeyEditor();
-                ReadAccounts();
-                SelectSavedAccount();
-            };
             enterKey.Click += delegate {
                 HideKeyEditor();
                 if (!ConfirmReplacement()) return;
@@ -497,7 +492,11 @@ namespace TitanToolsDesktopSync {
             Add(settingsPage, Heading("Settings"));
             Add(settingsPage, launchAtStartup);
             Add(settingsPage, startOnLaunch);
-            AddNavigation(settingsPage, changeSetup, setupPage);
+            AddNavigation(settingsPage, changeSetup, setupPage, delegate {
+                HideKeyEditor();
+                ReadAccounts();
+                SelectSavedAccount();
+            });
             var wipe = ActionButton("Wipe Config");
             var back = ActionButton("Back");
             Add(settingsPage, Actions(back, wipe));
@@ -506,17 +505,11 @@ namespace TitanToolsDesktopSync {
                 if (settings != null) { ShowDashboard(); openSettings.Focus(); }
                 else { ShowPage(intro); introSettings.Focus(); }
             };
-            openSettings.Click += delegate { LoadPreferences(); };
-            introSettings.Click += delegate { LoadPreferences(); };
             launchAtStartup.CheckedChanged += delegate {
-                if (loadingPreferences) return;
-                bool enabled = launchAtStartup.Checked;
-                RunAction(delegate { Startup.SetEnabled(enabled); }, after: LoadPreferences);
+                SavePreference(launchAtStartup, Startup.SetEnabled);
             };
             startOnLaunch.CheckedChanged += delegate {
-                if (loadingPreferences) return;
-                bool enabled = startOnLaunch.Checked;
-                RunAction(delegate { RecipeSync.SetAutoSync(enabled); }, after: LoadPreferences);
+                SavePreference(startOnLaunch, RecipeSync.SetAutoSync);
             };
             wipe.Click += delegate {
                 if (!Confirm("Wipe Config?", "This clears this PC’s pairing, sync preferences and local report. You’ll return to first-time setup.", "Wipe Config")) return;
@@ -541,6 +534,17 @@ namespace TitanToolsDesktopSync {
                     Tell("Desktop Sync has been reset.");
                 });
             };
+        }
+
+        private void SavePreference(CheckBox option, Action<bool> save) {
+            if (loadingPreferences) return;
+            try { save(option.Checked); }
+            catch (Exception error) {
+                loadingPreferences = true;
+                try { option.Checked = !option.Checked; }
+                finally { loadingPreferences = false; }
+                Tell("Could not save this setting. " + error.Message);
+            }
         }
 
         private void LoadPreferences() {
@@ -608,9 +612,12 @@ namespace TitanToolsDesktopSync {
         }
 
         private void ShowPage(TableLayoutPanel page) {
-            foreach (var view in Pages()) view.Visible = view == page;
-            AcceptButton = page == pairing ? pair : null;
-            QueueFit();
+            body.SuspendLayout();
+            try {
+                foreach (var view in Pages()) view.Visible = view == page;
+                AcceptButton = page == pairing ? pair : null;
+            } finally { body.ResumeLayout(); }
+            if (Visible) FitWindow();
         }
 
         private TableLayoutPanel[] Pages() {
@@ -686,7 +693,7 @@ namespace TitanToolsDesktopSync {
             saveKey.Enabled = RecipeSync.ValidKey(newKey.Text.Trim());
         }
 
-        private void RunAction(Action action, Action success = null, Action after = null) {
+        private void RunAction(Action action, Action success = null) {
             if (busy || closing) return;
             busy = true;
             viewport.Enabled = false;
@@ -694,14 +701,14 @@ namespace TitanToolsDesktopSync {
             Task.Run(action).ContinueWith(work => {
                 try {
                     work.GetAwaiter().GetResult();
-                    PostToWindow(delegate { FinishAction(null, success, after); });
+                    PostToWindow(delegate { FinishAction(null, success); });
                 } catch (Exception error) {
-                    PostToWindow(delegate { FinishAction(error, null, after); });
+                    PostToWindow(delegate { FinishAction(error, null); });
                 }
             }, TaskScheduler.Default);
         }
 
-        private void FinishAction(Exception error, Action success, Action after) {
+        private void FinishAction(Exception error, Action success) {
             try {
                 if (error != null) throw error;
                 settings = ReadPairing();
@@ -715,7 +722,6 @@ namespace TitanToolsDesktopSync {
                 viewport.Enabled = true;
                 RefreshBackgroundState();
                 if (success != null) success();
-                if (after != null) after();
             }
         }
 
@@ -937,14 +943,18 @@ namespace TitanToolsDesktopSync {
             if (Visible && Bottom > available.Bottom) Top = Math.Max(available.Top, available.Bottom - Height);
         }
 
-        private void AddNavigation(TableLayoutPanel parent, Button heading, TableLayoutPanel page) {
+        private void AddNavigation(TableLayoutPanel parent, Button heading, TableLayoutPanel page, Action prepare = null) {
             heading.AccessibleName = heading.Text;
             heading.TextAlign = ContentAlignment.MiddleCenter;
             heading.Dock = DockStyle.Top;
             heading.Margin = new Padding(0, 3, 0, 3);
             heading.ForeColor = Gold;
             Add(parent, heading);
-            heading.Click += delegate { ShowPage(page); page.SelectNextControl(null, true, true, true, false); };
+            heading.Click += delegate {
+                if (prepare != null) prepare();
+                ShowPage(page);
+                page.SelectNextControl(null, true, true, true, false);
+            };
         }
 
         private Label Heading(string text) {
