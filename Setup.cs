@@ -23,7 +23,7 @@ namespace TitanToolsDesktopSync {
         private static readonly Color Green = HighContrast ? SystemColors.WindowText : Color.FromArgb(136, 200, 139);
 
         private readonly TableLayoutPanel intro = Column(), pairing = Column(), dashboard = Column();
-        private readonly TableLayoutPanel setupPage = Column(), reportPage = Column();
+        private readonly TableLayoutPanel setupPage = Column(), reportPage = Column(), settingsPage = Column();
         private readonly TableLayoutPanel body = Column(), pairAccount = Column(), setupDetails = Column();
         private readonly TableLayoutPanel keySummary = Column(), keyEditor = Column();
         private readonly ComboBox account = Picker("WoW account"), character = Picker("Character");
@@ -40,12 +40,20 @@ namespace TitanToolsDesktopSync {
             BackColor = Canvas, ForeColor = Ink, BorderStyle = BorderStyle.FixedSingle, Dock = DockStyle.Top, TabStop = true
         };
         private readonly Button prevReport = ActionButton("Previous"), nextReport = ActionButton("Next");
-        private readonly Label reportPosition = Caption("", Muted);
+        private readonly Label reportPosition = Caption("", Muted), reportTime = Caption("", Muted);
         private readonly Button start = ActionButton("Start Background Sync", true), stop = ActionButton("Stop Background Sync", true);
-        private readonly Button changeSetup = ActionButton("Change setup"), reportToggle = ActionButton("Last sync report");
+        private readonly Button changeSetup = ActionButton("Change Setup"), reportToggle = ActionButton("Last sync report");
+        private readonly Button openSettings = ActionButton("Settings"), introSettings = ActionButton("Settings");
         private readonly Button pair = ActionButton("Pair this PC", true), saveAccount = ActionButton("Save account");
         private readonly Button enterKey = ActionButton("Enter a new key"), saveKey = ActionButton("Save", true);
         private readonly Timer reportTimer = new Timer { Interval = 15000 };
+        private readonly Timer syncTimer = new Timer { Interval = 300000 };
+        private readonly NotifyIcon tray = new NotifyIcon { Text = "TitanTools Desktop Sync" };
+        private readonly ContextMenuStrip trayMenu = new ContextMenuStrip();
+        private readonly ToolStripMenuItem trayStart = new ToolStripMenuItem("Start background sync");
+        private readonly ToolStripMenuItem trayStop = new ToolStripMenuItem("Stop background sync");
+        private readonly CheckBox launchAtStartup = PreferenceBox("Launch TitanTools Desktop Sync with Windows startup");
+        private readonly CheckBox startOnLaunch = PreferenceBox("Start Background Sync automatically when TitanTools Desktop Sync launches");
         private readonly Panel viewport = new Panel { Dock = DockStyle.Fill, BackColor = Canvas };
         private readonly PictureBox helmet = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, Dock = DockStyle.Fill };
         private readonly Control windowHeader;
@@ -56,8 +64,11 @@ namespace TitanToolsDesktopSync {
         private int reportIndex;
         private int reportPageSize = 8;
         private Settings settings;
-        private bool sourcesLoaded, busy, accountReadable, schedulerReadable;
-        private bool fitQueued;
+        private bool sourcesLoaded, busy, accountReadable, fitQueued, loadingPreferences, closing;
+        private bool restartSync;
+        private System.Threading.CancellationTokenSource syncCancellation;
+        private Task activeSync;
+        private TrayNotice trayNotice;
 
         internal Setup() {
             Text = "TitanTools Desktop Sync";
@@ -78,17 +89,23 @@ namespace TitanToolsDesktopSync {
             Controls.Add(viewport);
             Controls.Add(windowHeader);
             Add(body, notice);
-            foreach (var page in Pages()) Add(body, page);
+            foreach (var page in Pages()) {
+                page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                Add(body, page);
+            }
             ShowPage(intro);
             notice.Visible = false;
             accountFields = BuildAccountFields();
             BuildIntro();
             BuildPairing();
             BuildDashboard();
+            BuildSettings();
+            BuildTray();
             report.Height = Font.Height * reportPageSize + 8;
             body.SizeChanged += delegate { QueueFit(); };
             Load += delegate {
                 if (Icon != null) helmet.Image = Icon.ToBitmap();
+                tray.Icon = Icon;
                 FitWindow();
             };
 
@@ -96,16 +113,27 @@ namespace TitanToolsDesktopSync {
             catch (Exception error) { Tell(error.Message); }
             if (settings != null) ShowDashboard();
             reportTimer.Tick += delegate { if (!busy && settings != null) RefreshDashboard(); };
-            Shown += async delegate {
+            syncTimer.Tick += delegate { BeginSync(); };
+            Shown += delegate {
                 reportTimer.Start();
-                if (settings != null && !String.Equals(Application.ExecutablePath, RecipeSync.Executable, StringComparison.OrdinalIgnoreCase))
-                    await RunAction(RecipeSync.UpdateInstalledApp);
+                if (settings == null) return;
+                bool autoStart = false;
+                RunAction(delegate {
+                    LegacySchedule.Disable();
+                    RecipeSync.UpdateInstalledApp();
+                    autoStart = RecipeSync.ReadPreferences().autoSync;
+                }, delegate {
+                    if (autoStart) SetBackgroundSync(true);
+                });
             };
         }
 
         protected override void Dispose(bool disposing) {
             if (disposing) {
                 reportTimer.Dispose();
+                syncTimer.Dispose();
+                tray.Dispose();
+                trayMenu.Dispose();
                 if (helmet.Image != null) helmet.Image.Dispose();
                 headingFont.Dispose();
             }
@@ -125,7 +153,7 @@ namespace TitanToolsDesktopSync {
             title.Dock = DockStyle.Fill;
             title.TextAlign = ContentAlignment.MiddleLeft;
             helmet.Margin = new Padding(0, 4, 6, 4);
-            var minimise = WindowButton("−", "Minimise", delegate { WindowState = FormWindowState.Minimized; });
+            var minimise = WindowButton("−", "Minimise to notification tray", MinimiseToTray);
             var close = WindowButton("×", "Close", Close);
             header.Controls.Add(helmet, 0, 0);
             header.Controls.Add(title, 1, 0);
@@ -153,6 +181,131 @@ namespace TitanToolsDesktopSync {
         private static extern bool ReleaseCapture();
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int RegisterWindowMessage(string name);
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern bool PostMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+        private static readonly int OpenMessage = RegisterWindowMessage("TitanToolsDesktopSync.Open.356E1ADB");
+
+        internal static void ShowExistingWindow() {
+            if (OpenMessage != 0) PostMessage(new IntPtr(0xffff), OpenMessage, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        protected override void WndProc(ref Message message) {
+            if (OpenMessage != 0 && message.Msg == OpenMessage) OpenWindow();
+            base.WndProc(ref message);
+        }
+
+        protected override void OnResize(EventArgs e) {
+            base.OnResize(e);
+            if (WindowState == FormWindowState.Minimized && IsHandleCreated && Visible) MinimiseToTray();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e) {
+            base.OnFormClosing(e);
+            if (e.Cancel) return;
+            closing = true;
+            syncTimer.Stop();
+            if (syncCancellation != null) syncCancellation.Cancel();
+            DismissTrayNotice();
+            tray.Visible = false;
+        }
+
+        private void BuildTray() {
+            trayMenu.Items.Add("Open window", null, delegate { OpenWindow(); });
+            trayMenu.Items.Add(trayStart);
+            trayMenu.Items.Add(trayStop);
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add("Exit TitanTools Desktop Sync", null, delegate { Close(); });
+            trayStart.Click += delegate { SetBackgroundSync(true); };
+            trayStop.Click += delegate { SetBackgroundSync(false); };
+            tray.ContextMenuStrip = trayMenu;
+            tray.DoubleClick += delegate { OpenWindow(); };
+            RefreshBackgroundState();
+        }
+
+        private void MinimiseToTray() {
+            if (closing || !Visible || tray.Icon == null) return;
+            tray.Visible = true;
+            Hide();
+            DismissTrayNotice();
+            trayNotice = new TrayNotice(Icon, Font);
+            trayNotice.Show();
+        }
+
+        private void OpenWindow() {
+            if (closing) return;
+            DismissTrayNotice();
+            WindowState = FormWindowState.Normal;
+            Show();
+            tray.Visible = false;
+            Activate();
+        }
+
+        private void DismissTrayNotice() {
+            if (trayNotice == null) return;
+            trayNotice.Dispose();
+            trayNotice = null;
+        }
+
+        private sealed class TrayNotice : Form {
+            private readonly Timer timeout = new Timer { Interval = 3500 };
+            private readonly Bitmap picture;
+
+            internal TrayNotice(Icon icon, Font font) {
+                const string message = "TitanTools Desktop Sync has been minimised to the tray.";
+                Text = message;
+                AccessibleName = message;
+                Font = font;
+                FormBorderStyle = FormBorderStyle.None;
+                StartPosition = FormStartPosition.Manual;
+                ShowInTaskbar = false;
+                TopMost = true;
+                BackColor = Border;
+                Padding = new Padding(1);
+                var card = new TableLayoutPanel {
+                    ColumnCount = 2, AutoSize = true, Dock = DockStyle.Top, BackColor = Canvas,
+                    Padding = new Padding(11, 8, 11, 8)
+                };
+                int iconSize = Font.Height * 2;
+                card.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, iconSize));
+                card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                picture = icon.ToBitmap();
+                card.Controls.Add(new PictureBox { Image = picture, Width = iconSize - 6, Height = iconSize - 6,
+                    SizeMode = PictureBoxSizeMode.Zoom, Margin = Padding.Empty, Anchor = AnchorStyles.Left }, 0, 0);
+                var description = Caption(message, Ink);
+                int width = Font.Height * 17;
+                description.MaximumSize = new Size(width - iconSize - 30, 0);
+                card.Controls.Add(description, 1, 0);
+                Controls.Add(card);
+                ClientSize = new Size(width, card.GetPreferredSize(new Size(width - 2, 0)).Height + 2);
+                var screen = Screen.PrimaryScreen;
+                var work = screen.WorkingArea;
+                int edge = 12;
+                Location = new Point(work.Left > screen.Bounds.Left ? work.Left + edge : work.Right - Width - edge,
+                    work.Top > screen.Bounds.Top ? work.Top + edge : work.Bottom - Height - edge);
+                timeout.Tick += delegate { Close(); };
+                Shown += delegate { timeout.Start(); };
+            }
+
+            protected override bool ShowWithoutActivation { get { return true; } }
+            protected override CreateParams CreateParams {
+                get {
+                    var parameters = base.CreateParams;
+                    const int noActivate = 0x08000000, toolWindow = 0x00000080;
+                    parameters.ExStyle |= noActivate | toolWindow;
+                    return parameters;
+                }
+            }
+
+            protected override void Dispose(bool disposing) {
+                if (disposing) {
+                    timeout.Dispose();
+                    picture.Dispose();
+                }
+                base.Dispose(disposing);
+            }
+        }
 
         private void DragWindow(object sender, MouseEventArgs mouse) {
             if (mouse.Button != MouseButtons.Left) return;
@@ -175,6 +328,7 @@ namespace TitanToolsDesktopSync {
                 account.Focus();
             };
             Add(intro, Actions(next));
+            AddNavigation(intro, introSettings, settingsPage);
         }
 
         private void AddStep(string title, string detail) {
@@ -235,14 +389,15 @@ namespace TitanToolsDesktopSync {
             back.Click += delegate { firstKey.Clear(); ShowPage(intro); intro.SelectNextControl(null, true, true, true, true); };
             Add(pairing, Actions(back, pair));
             firstKey.TextChanged += delegate { UpdateButtons(); };
-            pair.Click += async delegate {
+            pair.Click += delegate {
                 var selected = (SaveAccount)account.SelectedItem;
                 string owner = CurrentCharacter(), key = firstKey.Text.Trim();
                 bool guild = collector.Checked;
-                if (!await RunAction(delegate { RecipeSync.Pair(selected.Path, owner, key, guild); })) return;
-                firstKey.Clear();
-                ShowDashboard();
-                start.Focus();
+                RunAction(delegate { RecipeSync.Pair(selected.Path, owner, key, guild); }, delegate {
+                    firstKey.Clear();
+                    ShowDashboard();
+                    start.Focus();
+                });
             };
             UpdateButtons();
         }
@@ -252,31 +407,33 @@ namespace TitanToolsDesktopSync {
             state.ForeColor = Gold;
             Add(dashboard, state);
             Add(dashboard, stateHint);
-            var background = new TableLayoutPanel { ColumnCount = 2, Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 13, 0, 16) };
+            var background = new TableLayoutPanel {
+                ColumnCount = 2, RowCount = 1, Dock = DockStyle.Top, Height = 48, Margin = new Padding(0, 13, 0, 16)
+            };
             background.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             background.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            background.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             start.AutoSize = stop.AutoSize = false;
-            start.Height = stop.Height = 42;
             start.Margin = new Padding(0, 3, 3, 3);
             stop.Margin = new Padding(3, 3, 0, 3);
+            start.TextAlign = stop.TextAlign = ContentAlignment.MiddleCenter;
             start.Dock = stop.Dock = DockStyle.Fill;
             background.Controls.Add(start, 0, 0);
             background.Controls.Add(stop, 1, 0);
             Add(dashboard, background);
-            start.Click += async delegate {
-                if (await RunAction(delegate { RecipeSync.SetBackgroundSync(true); })) stop.Focus();
-            };
-            stop.Click += async delegate {
-                if (await RunAction(delegate { RecipeSync.SetBackgroundSync(false); })) start.Focus();
-            };
-            AddNavigation(reportToggle, reportPage);
-            AddNavigation(changeSetup, setupPage);
+            start.Click += delegate { SetBackgroundSync(true); stop.Focus(); };
+            stop.Click += delegate { SetBackgroundSync(false); start.Focus(); };
+            AddNavigation(dashboard, reportToggle, reportPage);
+            AddNavigation(dashboard, openSettings, settingsPage);
             BuildReportPage();
             BuildSetupPage();
         }
 
         private void BuildReportPage() {
             Add(reportPage, Heading("Last sync report"));
+            reportTime.TextAlign = ContentAlignment.MiddleCenter;
+            reportTime.Visible = false;
+            Add(reportPage, reportTime);
             Add(reportPage, report);
             var pagination = Actions(prevReport, nextReport);
             pagination.Controls.Add(reportPosition);
@@ -284,16 +441,18 @@ namespace TitanToolsDesktopSync {
             prevReport.Click += delegate { reportIndex--; ShowReportPage(); };
             nextReport.Click += delegate { reportIndex++; ShowReportPage(); };
             var syncNow = ActionButton("Sync now");
-            syncNow.Click += async delegate { await RunAction(delegate { RecipeSync.Run(); }); };
+            syncNow.Click += delegate { BeginSync(); };
             Add(reportPage, Actions(BackToDashboard(reportToggle), syncNow));
             reportToggle.Click += delegate { reportIndex = 0; ShowReportPage(); };
         }
 
         private void BuildSetupPage() {
-            Add(setupPage, Heading("Change setup"));
+            Add(setupPage, Heading("Change Setup"));
             Add(setupPage, setupDetails);
             Add(setupDetails, accountFields);
-            Add(setupDetails, Actions(BackToDashboard(changeSetup), saveAccount));
+            var back = ActionButton("Back");
+            back.Click += delegate { HideKeyEditor(); Tell(null); ShowPage(settingsPage); changeSetup.Focus(); };
+            Add(setupDetails, Actions(back, saveAccount));
             Add(setupDetails, Caption("Device key", Gold));
             Add(setupDetails, keySummary);
             Add(keySummary, Caption("Device key is already set", Muted));
@@ -318,24 +477,94 @@ namespace TitanToolsDesktopSync {
                 FitWindow();
                 newKey.Focus();
             };
-            saveAccount.Click += async delegate {
+            saveAccount.Click += delegate {
                 var selected = (SaveAccount)account.SelectedItem;
                 string owner = CurrentCharacter();
                 bool guild = collector.Checked;
-                if (await RunAction(delegate { RecipeSync.SaveAccount(selected.Path, owner, guild); })) Tell("Account settings saved.");
+                RunAction(delegate { RecipeSync.SaveAccount(selected.Path, owner, guild); }, delegate { Tell("Account settings saved."); });
             };
-            saveKey.Click += async delegate {
+            saveKey.Click += delegate {
                 string token = newKey.Text.Trim();
-                if (!await RunAction(delegate { RecipeSync.ReplaceKey(token); })) return;
-                HideKeyEditor();
-                Tell("Device key saved.");
-                enterKey.Focus();
+                RunAction(delegate { RecipeSync.ReplaceKey(token); }, delegate {
+                    HideKeyEditor();
+                    Tell("Device key saved.");
+                    enterKey.Focus();
+                });
             };
         }
 
+        private void BuildSettings() {
+            Add(settingsPage, Heading("Settings"));
+            Add(settingsPage, launchAtStartup);
+            Add(settingsPage, startOnLaunch);
+            AddNavigation(settingsPage, changeSetup, setupPage);
+            var wipe = ActionButton("Wipe Config");
+            var back = ActionButton("Back");
+            Add(settingsPage, Actions(back, wipe));
+            back.Click += delegate {
+                Tell(null);
+                if (settings != null) { ShowDashboard(); openSettings.Focus(); }
+                else { ShowPage(intro); introSettings.Focus(); }
+            };
+            openSettings.Click += delegate { LoadPreferences(); };
+            introSettings.Click += delegate { LoadPreferences(); };
+            launchAtStartup.CheckedChanged += delegate {
+                if (loadingPreferences) return;
+                bool enabled = launchAtStartup.Checked;
+                RunAction(delegate { Startup.SetEnabled(enabled); }, after: LoadPreferences);
+            };
+            startOnLaunch.CheckedChanged += delegate {
+                if (loadingPreferences) return;
+                bool enabled = startOnLaunch.Checked;
+                RunAction(delegate { RecipeSync.SetAutoSync(enabled); }, after: LoadPreferences);
+            };
+            wipe.Click += delegate {
+                if (!Confirm("Wipe Config?", "This clears this PC’s pairing, sync preferences and local report. You’ll return to first-time setup.", "Wipe Config")) return;
+                SetBackgroundSync(false);
+                var running = activeSync;
+                RunAction(delegate {
+                    if (running != null) {
+                        try { running.GetAwaiter().GetResult(); }
+                        catch (Exception) { } // The sync has stopped even if it failed.
+                    }
+                    RecipeSync.WipeConfig();
+                }, delegate {
+                    HideKeyEditor();
+                    firstKey.Clear();
+                    account.Items.Clear();
+                    collector.Checked = true;
+                    sourcesLoaded = false;
+                    reportIndex = 0;
+                    UpdateReport("No sync report yet.");
+                    SetReportTime(null);
+                    ShowPage(intro);
+                    Tell("Desktop Sync has been reset.");
+                });
+            };
+        }
+
+        private void LoadPreferences() {
+            loadingPreferences = true;
+            try {
+                launchAtStartup.Checked = Startup.IsEnabled();
+                startOnLaunch.Checked = RecipeSync.ReadPreferences().autoSync;
+                changeSetup.Enabled = settings != null;
+            } catch (Exception error) { Tell(error.Message); }
+            finally { loadingPreferences = false; }
+        }
+
+        private static CheckBox PreferenceBox(string text) {
+            return new CheckBox { Text = text, AutoSize = true, Dock = DockStyle.Top, ForeColor = Ink,
+                BackColor = Canvas, Margin = new Padding(0, 7, 0, 7) };
+        }
+
         private bool ConfirmReplacement() {
+            return Confirm("Are you sure?", "Your current key stays in use until you save a new one.", "Yes");
+        }
+
+        private bool Confirm(string title, string message, string confirm) {
             using (var dialog = new Form {
-                Text = "Are you sure?", AccessibleName = "Are you sure?", FormBorderStyle = FormBorderStyle.None,
+                Text = title, AccessibleName = title, FormBorderStyle = FormBorderStyle.None,
                 StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false,
                 BackColor = Border, Font = Font, Padding = new Padding(1)
             }) {
@@ -344,13 +573,13 @@ namespace TitanToolsDesktopSync {
                 content.BackColor = Canvas;
                 content.Padding = new Padding(16);
                 var no = ActionButton("No");
-                var yes = ActionButton("Yes", true);
+                var yes = ActionButton(confirm, true);
                 no.DialogResult = DialogResult.No;
                 yes.DialogResult = DialogResult.Yes;
                 dialog.AcceptButton = no;
                 dialog.CancelButton = no;
-                Add(content, Heading("Are you sure?"));
-                var detail = Caption("Your current key stays in use until you save a new one.", Muted);
+                Add(content, Heading(title));
+                var detail = Caption(message, Muted);
                 detail.MaximumSize = new Size(width - 36, 0);
                 Add(content, detail);
                 Add(content, Actions(no, yes));
@@ -385,7 +614,7 @@ namespace TitanToolsDesktopSync {
         }
 
         private TableLayoutPanel[] Pages() {
-            return new[] { intro, pairing, dashboard, reportPage, setupPage };
+            return new[] { intro, pairing, dashboard, reportPage, setupPage, settingsPage };
         }
 
         private void ReadAccounts() {
@@ -457,24 +686,45 @@ namespace TitanToolsDesktopSync {
             saveKey.Enabled = RecipeSync.ValidKey(newKey.Text.Trim());
         }
 
-        private async Task<bool> RunAction(Action action) {
-            if (busy) return false;
+        private void RunAction(Action action, Action success = null, Action after = null) {
+            if (busy || closing) return;
             busy = true;
             viewport.Enabled = false;
             Tell("Working…");
+            Task.Run(action).ContinueWith(work => {
+                try {
+                    work.GetAwaiter().GetResult();
+                    PostToWindow(delegate { FinishAction(null, success, after); });
+                } catch (Exception error) {
+                    PostToWindow(delegate { FinishAction(error, null, after); });
+                }
+            }, TaskScheduler.Default);
+        }
+
+        private void FinishAction(Exception error, Action success, Action after) {
             try {
-                await Task.Run(action);
-                if (IsDisposed) return false;
+                if (error != null) throw error;
                 settings = ReadPairing();
                 Tell(null);
                 if (settings != null) RefreshDashboard();
-                return true;
-            } catch (Exception error) {
-                if (!IsDisposed) Tell(error.Message);
-                return false;
+            } catch (Exception failure) {
+                Tell(failure.Message);
+                success = null;
             } finally {
                 busy = false;
-                if (!IsDisposed) viewport.Enabled = true;
+                viewport.Enabled = true;
+                RefreshBackgroundState();
+                if (success != null) success();
+                if (after != null) after();
+            }
+        }
+
+        private void PostToWindow(Action action) {
+            if (closing || IsDisposed) return;
+            try {
+                BeginInvoke((Action)delegate { if (!closing && !IsDisposed) action(); });
+            } catch (InvalidOperationException) {
+                if (!closing && !IsDisposed) throw;
             }
         }
 
@@ -483,29 +733,84 @@ namespace TitanToolsDesktopSync {
             return value != null && !String.IsNullOrEmpty(value.protectedKey) ? value : null;
         }
 
-        private void RefreshDashboard() {
-            bool running = false;
-            try {
-                running = Scheduler.IsEnabled() == true;
-                schedulerReadable = true;
-            } catch (Exception error) {
-                schedulerReadable = false;
-                Tell(error.Message);
+        private void SetBackgroundSync(bool enabled) {
+            if (closing || enabled && (busy || settings == null)) return;
+            if (enabled) {
+                if (syncTimer.Enabled) return;
+                syncTimer.Start();
+                if (activeSync != null && syncCancellation.IsCancellationRequested) restartSync = true;
+                else BeginSync();
+            } else {
+                syncTimer.Stop();
+                restartSync = false;
+                if (syncCancellation != null) syncCancellation.Cancel();
             }
-            state.Text = !schedulerReadable ? "Background sync status unavailable" :
-                running ? "●  Background sync is running" : "●  Background sync is stopped";
+            RefreshBackgroundState();
+        }
+
+        private void BeginSync() {
+            if (closing || busy || settings == null || activeSync != null) return;
+            syncCancellation = new System.Threading.CancellationTokenSource();
+            var cancellation = syncCancellation;
+            activeSync = Task.Run(() => RecipeSync.Run(cancellation.Token));
+            activeSync.ContinueWith(work => {
+                Exception failure = null;
+                try { work.GetAwaiter().GetResult(); }
+                catch (OperationCanceledException) { }
+                catch (Exception error) { failure = error; }
+                PostToWindow(delegate { CompleteSync(cancellation, failure); });
+            }, TaskScheduler.Default);
+        }
+
+        private void CompleteSync(System.Threading.CancellationTokenSource cancellation, Exception failure) {
+            activeSync = null;
+            syncCancellation = null;
+            cancellation.Dispose();
+            if (failure != null) Tell(failure.Message);
+            RefreshDashboard();
+            if (restartSync && syncTimer.Enabled) {
+                restartSync = false;
+                BeginSync();
+            }
+        }
+
+        private void RefreshBackgroundState() {
+            bool running = syncTimer.Enabled;
+            state.Text = running ? "●  Background sync is running" : "●  Background sync is stopped";
             state.ForeColor = running ? Green : Gold;
-            stateHint.Text = !schedulerReadable ? "Windows Task Scheduler could not be reached." : running
-                ? "Checks for recipes and guild loot history every five minutes, even when this window is closed."
+            stateHint.Text = running
+                ? "Checks every five minutes while Desktop Sync is open or in the notification tray."
                 : "Start background sync when you’re ready to upload recipes and guild loot history.";
-            start.Enabled = schedulerReadable && !running;
-            stop.Enabled = schedulerReadable && running;
+            trayStart.Enabled = start.Enabled = settings != null && !busy && !running;
+            trayStop.Enabled = stop.Enabled = running;
+        }
+
+        private void RefreshDashboard() {
+            RefreshBackgroundState();
             try {
                 var latest = RecipeSync.ReadReport();
+                SetReportTime(LastSuccessfulSync(latest));
                 UpdateReport(FormatReport(latest));
             } catch (Exception error) {
+                SetReportTime(null);
                 UpdateReport("The last sync report could not be read. " + error.Message);
             }
+        }
+
+        private void SetReportTime(string lastSuccess) {
+            reportToggle.Text = lastSuccess == null ? "Last sync report" : "Last sync report   ·   " + lastSuccess;
+            reportTime.Text = lastSuccess == null ? "" : "Last successful upload   ·   " + lastSuccess;
+            reportTime.Visible = lastSuccess != null;
+        }
+
+        private static string LastSuccessfulSync(Report latest) {
+            if (latest == null) return null;
+            DateTimeOffset recipes, loot = default(DateTimeOffset);
+            bool hasRecipes = DateTimeOffset.TryParse(latest.lastSuccess, CultureInfo.InvariantCulture, DateTimeStyles.None, out recipes);
+            bool hasLoot = latest.loot != null && DateTimeOffset.TryParse(latest.loot.lastSuccess, CultureInfo.InvariantCulture, DateTimeStyles.None, out loot);
+            if (!hasRecipes && !hasLoot) return null;
+            if (!hasLoot || hasRecipes && recipes >= loot) return recipes.ToLocalTime().ToString("g");
+            return loot.ToLocalTime().ToString("g");
         }
 
         private void UpdateReport(string text, bool reflow = false) {
@@ -622,6 +927,7 @@ namespace TitanToolsDesktopSync {
             int lineWidth = width - body.Padding.Horizontal - 5;
             foreach (Label label in intro.Controls.OfType<Label>().Concat(new[] { notice, state, stateHint }))
                 label.MaximumSize = new Size(lineWidth, 0);
+            launchAtStartup.MaximumSize = startOnLaunch.MaximumSize = new Size(lineWidth, 0);
             if (ClientSize.Width != width) {
                 ClientSize = new Size(width, ClientSize.Height);
                 if (reportText != null) UpdateReport(reportText, true);
@@ -631,14 +937,13 @@ namespace TitanToolsDesktopSync {
             if (Visible && Bottom > available.Bottom) Top = Math.Max(available.Top, available.Bottom - Height);
         }
 
-        private void AddNavigation(Button heading, TableLayoutPanel page) {
+        private void AddNavigation(TableLayoutPanel parent, Button heading, TableLayoutPanel page) {
             heading.AccessibleName = heading.Text;
-            heading.Text = "▸  " + heading.Text;
-            heading.TextAlign = ContentAlignment.MiddleLeft;
+            heading.TextAlign = ContentAlignment.MiddleCenter;
             heading.Dock = DockStyle.Top;
             heading.Margin = new Padding(0, 3, 0, 3);
             heading.ForeColor = Gold;
-            Add(dashboard, heading);
+            Add(parent, heading);
             heading.Click += delegate { ShowPage(page); page.SelectNextControl(null, true, true, true, false); };
         }
 
@@ -665,7 +970,7 @@ namespace TitanToolsDesktopSync {
         }
 
         private static Button ActionButton(string text, bool primary = false) {
-            var button = new Button {
+            var button = new ThemedButton {
                 Text = text, AutoSize = true, MinimumSize = new Size(0, 37), FlatStyle = FlatStyle.Flat,
                 BackColor = primary && !HighContrast ? Color.FromArgb(228, 182, 109) : Surface,
                 ForeColor = primary && !HighContrast ? Color.FromArgb(33, 23, 12) : Ink,
@@ -678,6 +983,18 @@ namespace TitanToolsDesktopSync {
                 button.ForeColor = button.Enabled ? Color.FromArgb(33, 23, 12) : Muted;
             };
             return button;
+        }
+
+        private sealed class ThemedButton : Button {
+            protected override void OnPaint(PaintEventArgs e) {
+                if (Enabled || HighContrast) { base.OnPaint(e); return; }
+                e.Graphics.Clear(BackColor);
+                using (var outline = new Pen(FlatAppearance.BorderColor))
+                    e.Graphics.DrawRectangle(outline, 0, 0, Width - 1, Height - 1);
+                TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, Muted,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis |
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            }
         }
 
         private static FlowLayoutPanel Actions(params Button[] buttons) {

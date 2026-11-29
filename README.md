@@ -7,7 +7,7 @@
 - [Latest Windows release](https://github.com/helloiam-ben/TitanToolsDesktopSync/releases/latest)
 - [Profession Hub and device requests](https://forever.titan-guild.com.au/#profession-sync)
 
-The app uses the .NET Framework that ships with Windows 10 22H2 and Windows 11. It does not need Node, PowerShell modules, browser extensions, an administrator account, or a running browser. Windows and Task Scheduler must allow you to run desktop apps and create a task for your own account. The build is tested on Windows 11 x64. Other Windows versions and architectures have not been tested on real hardware.
+The app uses the .NET Framework that ships with Windows 10 22H2 and Windows 11. It runs under your Windows account without administrator access. The build is tested on Windows 11 x64. Other Windows versions and architectures have not been tested on real hardware.
 
 The executable is unsigned. Windows may show an unknown publisher warning. The release publishes a SHA-256 checksum so you can check the file you received. If your computer blocks unsigned software, leave that protection in place.
 
@@ -16,13 +16,17 @@ The executable is unsigned. Windows may show an unknown publisher warning. The r
 1. Log out of WoW or type `/reload` in game to save your TitanTools data.
 2. Sign in to the Tracker with Discord and open **Settings → Misc → TitanTools Desktop Sync → Get device key**. Guild members with an approved Raider List link receive a key. Keep it private.
 3. Run **TitanToolsDesktopSync.exe** and follow the setup guide. Choose your WoW account, choose a character if prompted, and paste the key. Choose **Pair this PC**.
-4. Choose **Start Background Sync** when ready. The app checks every five minutes while you’re signed in to Windows, including with its window closed. Open **Last sync report** to see what reached the Tracker.
+4. Choose **Start Background Sync** when ready. The app checks every five minutes while it is open or minimised to the notification tray. Open **Last sync report** to see what reached the Tracker.
 
-Existing users can run the downloaded update. The app keeps the saved key and the current background sync setting. The installed app lives at `%LOCALAPPDATA%\TitanToolsRecipeSync\TitanToolsDesktopSync.exe`. Choose **Stop Background Sync** to pause scheduled uploads. To uninstall, stop background sync, remove its task in Windows Task Scheduler, and remove the TitanToolsRecipeSync folder from your local app data. Ask the guild owner to revoke your key.
+Existing users can run the downloaded update. The app keeps the saved device key and disables the older Windows task when the new window opens. Choose **Start Background Sync** to start the new session. The installed app lives at `%LOCALAPPDATA%\TitanToolsRecipeSync\TitanToolsDesktopSync.exe`. To uninstall, choose **Settings → Wipe Config**, exit Desktop Sync, and remove the TitanToolsRecipeSync folder from your local app data. Ask the guild owner to revoke your key if you also want to remove its access to the Tracker.
 
 ## Data and controls
 
-The home screen shows whether background sync is running. Drag the helmet header to move the window. **Change setup** opens the account controls. **Enter a new key** asks for confirmation before showing a field. The existing key stays saved until the Tracker verifies the replacement. **Last sync report** shows the most recent upload or error, with **Previous** and **Next** for longer reports. The upload time can stay the same when a check finds no new data.
+The home screen shows whether background sync is running and the last successful upload time. Use the minus button to minimise to the helmet icon in the notification tray. Right-click the helmet to open the window, start or stop background sync, or exit. The close button exits Desktop Sync and ends syncing for the session.
+
+**Settings** has separate switches for launching with Windows and starting sync whenever Desktop Sync launches. Both start off. **Change Setup** opens the account controls. **Enter a new key** asks for confirmation before showing a field. The existing key stays saved until the Tracker verifies the replacement. **Wipe Config** asks for confirmation, clears the local pairing, preferences and report, and returns to first-time setup.
+
+**Last sync report** shows recent uploads or errors, with **Previous** and **Next** for longer reports. The upload time can stay the same when a check finds no new data.
 
 Only the character names, profession IDs and recipe IDs needed by the directory are uploaded to the Tracker over HTTPS. The app reads the local file as data and does not execute Lua. It does not collect analytics. Windows encrypts the stored key for your Windows user. The guild owner can revoke it.
 

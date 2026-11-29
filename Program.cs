@@ -14,26 +14,36 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 [assembly: AssemblyTitle("TitanTools Desktop Sync")]
 [assembly: AssemblyProduct("TitanTools Desktop Sync")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.0.1")]
+[assembly: AssemblyFileVersion("1.2.0.1")]
 
 namespace TitanToolsDesktopSync {
     internal static class Program {
         [STAThread]
         private static int Main(string[] args) {
-            if (args.Length==1 && args[0]=="--background") {
-                try { return RecipeSync.Run(); }
-                catch { return 1; }
-            }
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            using (var helmet = Icon.ExtractAssociatedIcon(Application.ExecutablePath))
-            using (var window = new Setup()) {
-                if (helmet != null) window.Icon = helmet;
-                Application.Run(window);
+            // Retired versions registered this argument in Task Scheduler.
+            if (Array.IndexOf(args,"--background")>=0) return 0;
+            using (var instance=new Mutex(false,@"Local\"+RecipeSync.TaskName+" window")) {
+                bool ownsInstance;
+                try { ownsInstance=instance.WaitOne(0); }
+                catch(AbandonedMutexException) { ownsInstance=true; }
+                if(!ownsInstance) {
+                    Setup.ShowExistingWindow();
+                    return 0;
+                }
+                try {
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    using (var helmet = Icon.ExtractAssociatedIcon(Application.ExecutablePath))
+                    using (var window = new Setup()) {
+                        if (helmet != null) window.Icon = helmet;
+                        Application.Run(window);
+                    }
+                } finally { instance.ReleaseMutex(); }
             }
             return 0;
         }
@@ -46,6 +56,9 @@ namespace TitanToolsDesktopSync {
         public string profileId {get;set;}
         public string protectedKey {get;set;}
         public bool includeGuildCache {get;set;}
+    }
+    internal sealed class AppPreferences {
+        public bool autoSync {get;set;}
     }
     internal sealed class Report {
         public long snapshotAt {get;set;}
@@ -84,12 +97,18 @@ namespace TitanToolsDesktopSync {
         internal static readonly string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TitanToolsRecipeSync");
         internal static readonly string Executable=Path.Combine(Folder,"TitanToolsDesktopSync.exe");
         internal static readonly string TaskName="TitanTools Profession Sync ("+WindowsIdentity.GetCurrent().User.Value+")";
-        private static readonly string SettingsFile=Path.Combine(Folder,"settings.json"), ReportFile=Path.Combine(Folder,"last-sync.json");
+        private static readonly string SettingsFile=Path.Combine(Folder,"settings.json"), ReportFile=Path.Combine(Folder,"last-sync.json"),
+            PreferencesFile=Path.Combine(Folder,"preferences.json");
         private static readonly Regex KeyPattern=new Regex(@"\Atitan_recipe_[A-Za-z0-9_-]{43}\z",RegexOptions.CultureInvariant);
         private static JavaScriptSerializer Json() { return new JavaScriptSerializer {MaxJsonLength=1024*1024,RecursionLimit=16}; }
 
         internal static Settings ReadSettings() { return Read<Settings>(SettingsFile); }
         internal static Report ReadReport() { return Read<Report>(ReportFile); }
+        internal static AppPreferences ReadPreferences() { return Read<AppPreferences>(PreferencesFile) ?? new AppPreferences(); }
+        internal static void SetAutoSync(bool enabled) {
+            Directory.CreateDirectory(Folder);
+            Save(PreferencesFile,new AppPreferences {autoSync=enabled});
+        }
         internal static bool ValidKey(string key) { return key!=null && KeyPattern.IsMatch(key); }
         private static T Read<T>(string path) where T:class {
             var file=new FileInfo(path);
@@ -127,7 +146,7 @@ namespace TitanToolsDesktopSync {
         private static string Fingerprint(string text) {
             using(var sha=SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-","").ToLowerInvariant();
         }
-        internal static int Run() { return WithLock(Upload); }
+        internal static int Run(CancellationToken cancellation) { return WithLock(() => Upload(cancellation)); }
         private static int WithLock(Func<int> action) {
             using(var gate=new Mutex(false,@"Local\"+TaskName)) {
                 bool owned;
@@ -137,7 +156,8 @@ namespace TitanToolsDesktopSync {
                 finally { gate.ReleaseMutex(); }
             }
         }
-        private static int Upload() {
+        private static int Upload(CancellationToken cancellation) {
+            cancellation.ThrowIfCancellationRequested();
             var settings=ReadSettings();
             if(settings==null) return 0;
             var previous=ReadReport() ?? new Report();
@@ -152,74 +172,82 @@ namespace TitanToolsDesktopSync {
             }
             string token=null;
             Func<string> key=()=>token ?? (token=Unprotect(settings.protectedKey));
-            previous.error=TrySync(delegate {
-                string owner=settings.owner;
-                if(String.IsNullOrEmpty(owner)) {
-                    var profiles=cache.Characters();
-                    if(profiles.Length!=1) return;
-                    owner=profiles[0].Id;
-                }
-                int count;
-                string text=cache.Export(owner,out count,settings.includeGuildCache);
-                string hash=Fingerprint(text);
-                if(previous.error==null && previous.fingerprint==hash) {
-                    if(previous.snapshotAt==cache.SnapshotAt) return;
-                    if(previous.result!=null && previous.result.held==0 && previous.result.skipped.Length==0) {
-                        previous.snapshotAt=cache.SnapshotAt;
-                        return;
+            try {
+                previous.error=TrySync(delegate {
+                    string owner=settings.owner;
+                    if(String.IsNullOrEmpty(owner)) {
+                        var profiles=cache.Characters();
+                        if(profiles.Length!=1) return;
+                        owner=profiles[0].Id;
                     }
-                }
-                previous.result=Send(text,cache.SnapshotAt,key());
-                previous.snapshotAt=cache.SnapshotAt;
-                previous.fingerprint=hash;
-                previous.lastSuccess=ReportTime();
-            });
-            var loot=previous.loot ?? (previous.loot=new LootReport());
-            loot.error=TrySync(delegate {
-                string text=cache.ExportLoot();
-                if(text==null) return;
-                string hash=Fingerprint(text);
-                if(loot.error==null && loot.fingerprint==hash) return;
-                loot.result=SendLoot(text,key());
-                loot.fingerprint=hash;
-                loot.lastSuccess=ReportTime();
-            });
-            if(Json().Serialize(previous)!=lastReport) Save(ReportFile,previous);
-            return previous.error!=null || loot.error!=null ? 1 : 0;
+                    int count;
+                    string text=cache.Export(owner,out count,settings.includeGuildCache);
+                    string hash=Fingerprint(text);
+                    if(previous.error==null && previous.fingerprint==hash) {
+                        if(previous.snapshotAt==cache.SnapshotAt) return;
+                        if(previous.result!=null && previous.result.held==0 && previous.result.skipped.Length==0) {
+                            previous.snapshotAt=cache.SnapshotAt;
+                            return;
+                        }
+                    }
+                    cancellation.ThrowIfCancellationRequested();
+                    previous.result=Send(text,cache.SnapshotAt,key(),null,cancellation);
+                    previous.snapshotAt=cache.SnapshotAt;
+                    previous.fingerprint=hash;
+                    previous.lastSuccess=ReportTime();
+                },cancellation);
+                cancellation.ThrowIfCancellationRequested();
+                var loot=previous.loot ?? (previous.loot=new LootReport());
+                loot.error=TrySync(delegate {
+                    string text=cache.ExportLoot();
+                    if(text==null) return;
+                    string hash=Fingerprint(text);
+                    if(loot.error==null && loot.fingerprint==hash) return;
+                    cancellation.ThrowIfCancellationRequested();
+                    loot.result=SendLoot(text,key(),null,cancellation);
+                    loot.fingerprint=hash;
+                    loot.lastSuccess=ReportTime();
+                },cancellation);
+                cancellation.ThrowIfCancellationRequested();
+                return previous.error!=null || loot.error!=null ? 1 : 0;
+            } finally {
+                if(Json().Serialize(previous)!=lastReport) Save(ReportFile,previous);
+            }
         }
         private static string ReportTime() { return DateTimeOffset.UtcNow.ToString("o",CultureInfo.InvariantCulture); }
-        private static string TrySync(Action action) {
+        private static string TrySync(Action action,CancellationToken cancellation=default(CancellationToken)) {
             try { action(); return null; }
             catch(UnauthorizedAccessException) { return "Windows could not read the selected file. Check its location and access."; }
             catch(CryptographicException) { return "Windows cannot read this device key. Pair the app again under this Windows account."; }
             catch(HttpRequestException) { return "The Tracker could not be reached. The next check will retry."; }
-            catch(TaskCanceledException) { return "The Tracker took too long to reply. The next check will retry."; }
+            catch(TaskCanceledException) { cancellation.ThrowIfCancellationRequested(); return "The Tracker took too long to reply. The next check will retry."; }
             catch(InvalidDataException error) { return error.Message; }
             catch(DecoderFallbackException) { return "The TitanTools save contains invalid text."; }
             catch(IOException error) { return error.Message; }
         }
         private const string RecipeRoute="api/profession-sync", LootRoute=RecipeRoute+"/loot-history";
-        internal static SyncResult Send(string text,long time,string key,HttpMessageHandler handler=null) {
+        internal static SyncResult Send(string text,long time,string key,HttpMessageHandler handler=null,CancellationToken cancellation=default(CancellationToken)) {
             using(var client=Connect(key,handler)) {
-                var answer=Send<SyncResult>(client,RecipeRoute,new {text=text,snapshotAt=time},key);
+                var answer=Send<SyncResult>(client,RecipeRoute,new {text=text,snapshotAt=time},key,cancellation);
                 if(answer==null || answer.skipped==null || answer.saved<0 || answer.held<0 || answer.unchanged<0)
                     throw new InvalidDataException("The Tracker returned an invalid recipe sync report.");
                 return answer;
             }
         }
-        internal static LootResult SendLoot(string text,string key,HttpMessageHandler handler=null) {
+        internal static LootResult SendLoot(string text,string key,HttpMessageHandler handler=null,CancellationToken cancellation=default(CancellationToken)) {
             using(var client=Connect(key,handler)) {
-                CheckDeviceAccess(client,key);
-                var answer=Send<LootResult>(client,LootRoute,new {text=text},key);
+                CheckDeviceAccess(client,key,cancellation);
+                var answer=Send<LootResult>(client,LootRoute,new {text=text},key,cancellation);
                 if(answer==null || answer.added<0 || answer.added>500 || answer.duplicates<0 || answer.duplicates>500
                     || answer.added+answer.duplicates<1 || answer.added+answer.duplicates>500)
                     throw new InvalidDataException("The Tracker returned an invalid loot sync report.");
                 return answer;
             }
         }
-        private static void CheckDeviceAccess(HttpClient client,string key) {
+        private static void CheckDeviceAccess(HttpClient client,string key,CancellationToken cancellation=default(CancellationToken)) {
+            cancellation.ThrowIfCancellationRequested();
             using(var request=NewRequest(HttpMethod.Get,LootRoute,key))
-            using(var reply=client.SendAsync(request).GetAwaiter().GetResult()) {
+            using(var reply=client.SendAsync(request,cancellation).GetAwaiter().GetResult()) {
                 CheckStatus(reply,true);
                 if(reply.StatusCode!=HttpStatusCode.NoContent)
                     throw new InvalidDataException("The Tracker could not verify this device key.");
@@ -244,10 +272,11 @@ namespace TitanToolsDesktopSync {
             request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
             return request;
         }
-        private static T Send<T>(HttpClient client,string route,object body,string key) {
+        private static T Send<T>(HttpClient client,string route,object body,string key,CancellationToken cancellation) {
+            cancellation.ThrowIfCancellationRequested();
             using(var request=NewRequest(HttpMethod.Post,route,key)) {
                 request.Content=new StringContent(Json().Serialize(body),Encoding.UTF8,"application/json");
-                using(var reply=client.SendAsync(request).GetAwaiter().GetResult()) {
+                using(var reply=client.SendAsync(request,cancellation).GetAwaiter().GetResult()) {
                     CheckStatus(reply,route==LootRoute);
                     try { return Json().Deserialize<T>(reply.Content.ReadAsStringAsync().GetAwaiter().GetResult()); }
                     catch(ArgumentException) { throw new InvalidDataException("The Tracker returned an invalid sync report."); }
@@ -274,7 +303,6 @@ namespace TitanToolsDesktopSync {
             ChangeInstallation(delegate {
                 Directory.CreateDirectory(Folder);
                 CopyApp();
-                Scheduler.Register(Executable,TaskName,false);
                 Save(SettingsFile,new Settings {
                     source=source,owner=owner,protectedKey=protectedKey,
                     profileId=Guid.NewGuid().ToString("N"),includeGuildCache=includeGuildCache
@@ -319,27 +347,19 @@ namespace TitanToolsDesktopSync {
         internal static void UpdateInstalledApp() {
             if(String.Equals(Application.ExecutablePath,Executable,StringComparison.OrdinalIgnoreCase)) return;
             ChangeInstallation(delegate {
-                RequirePairing();
+                Directory.CreateDirectory(Folder);
                 if(File.Exists(Executable) && AssemblyName.GetAssemblyName(Executable).Version>=Assembly.GetExecutingAssembly().GetName().Version) return;
-                bool? enabled=Scheduler.IsEnabled();
                 CopyApp();
-                if(enabled.HasValue && !Scheduler.UsesInstalledApp()) Scheduler.Register(Executable,TaskName,enabled.Value);
             });
         }
-        internal static void SetBackgroundSync(bool enabled) {
-            RequirePairing();
-            if(Scheduler.UsesInstalledApp()) {
-                Scheduler.Toggle(enabled);
-                return;
-            }
-            if(!enabled && Scheduler.IsEnabled().HasValue) {
-                Scheduler.Toggle(false);
-                return;
-            }
-            if(!enabled) return;
+        internal static void WipeConfig() {
             ChangeInstallation(delegate {
-                if(!File.Exists(Executable)) CopyApp();
-                Scheduler.Register(Executable,TaskName,true);
+                Startup.SetEnabled(false);
+                LegacySchedule.Disable();
+                if(!Directory.Exists(Folder)) return;
+                File.Delete(PreferencesFile);
+                File.Delete(ReportFile);
+                File.Delete(SettingsFile);
             });
         }
         private static void ChangeInstallation(Action action) {
@@ -353,62 +373,33 @@ namespace TitanToolsDesktopSync {
         }
     }
 
-    internal static class Scheduler {
-        private static dynamic Root() {
-            dynamic service=Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service",true));
-            service.Connect();
-            return service.GetFolder("\\");
+    internal static class Startup {
+        private const string Path=@"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string Name="TitanTools Desktop Sync";
+        internal static bool IsEnabled() {
+            using(var run=Registry.CurrentUser.OpenSubKey(Path))
+                return run!=null && String.Equals(run.GetValue(Name) as string,Command(),StringComparison.OrdinalIgnoreCase);
         }
-        private static dynamic Find() {
-            try { return Root().GetTask(RecipeSync.TaskName); }
-            catch(System.Runtime.InteropServices.COMException error) {
-                if(error.ErrorCode==unchecked((int)0x80070002)) return null;
-                throw;
+        internal static void SetEnabled(bool enabled) {
+            if(enabled) RecipeSync.UpdateInstalledApp();
+            using(var run=enabled ? Registry.CurrentUser.CreateSubKey(Path) : Registry.CurrentUser.OpenSubKey(Path,true)) {
+                if(enabled) run.SetValue(Name,Command(),RegistryValueKind.String);
+                else if(run!=null) run.DeleteValue(Name,false);
             }
         }
-        internal static bool? IsEnabled() {
-            dynamic task=Find();
-            return task==null ? (bool?)null : (bool)task.Enabled;
-        }
-        internal static bool UsesInstalledApp() {
-            dynamic task=Find();
-            if(task==null) return false;
-            dynamic actions=task.Definition.Actions;
-            if((int)actions.Count!=1) return false;
-            dynamic action=actions.Item(1);
-            return (int)action.Type==0 && String.Equals((string)action.Path,RecipeSync.Executable,StringComparison.OrdinalIgnoreCase)
-                && (string)action.Arguments=="--background";
-        }
-        internal static void Toggle(bool enabled) {
-            dynamic task=Find();
-            if(task==null) throw new InvalidOperationException("Set up this PC first.");
-            task.Enabled=enabled;
-        }
-        internal static void Register(string executable,string taskName,bool enabled=true) {
-            dynamic service=Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service",true));
-            service.Connect();
-            dynamic definition=service.NewTask(0);
-            string user=WindowsIdentity.GetCurrent().Name;
-            definition.RegistrationInfo.Description="Sync saved TitanTools recipes and authorised loot history with the Titan Guild Tracker.";
-            definition.Principal.UserId=user;
-            definition.Principal.LogonType=3;
-            definition.Principal.RunLevel=0;
-            definition.Settings.StartWhenAvailable=true;
-            definition.Settings.Enabled=enabled;
-            definition.Settings.MultipleInstances=2;
-            definition.Settings.DisallowStartIfOnBatteries=false;
-            definition.Settings.StopIfGoingOnBatteries=false;
-            definition.Settings.ExecutionTimeLimit="PT2M";
-            dynamic logon=definition.Triggers.Create(9);
-            logon.UserId=user;
-            dynamic repeat=definition.Triggers.Create(1);
-            repeat.StartBoundary=DateTime.Now.AddMinutes(1).ToString("yyyy-MM-dd'T'HH:mm:ss",CultureInfo.InvariantCulture);
-            repeat.Repetition.Interval="PT5M";
-            dynamic action=definition.Actions.Create(0);
-            action.Path=executable;
-            action.Arguments="--background";
-            action.WorkingDirectory=RecipeSync.Folder;
-            service.GetFolder("\\").RegisterTaskDefinition(taskName,definition,6,user,null,3,null);
+        private static string Command() { return "\"" + RecipeSync.Executable + "\""; }
+    }
+
+    internal static class LegacySchedule {
+        internal static void Disable() {
+            try {
+                dynamic service=Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service",true));
+                service.Connect();
+                dynamic task=service.GetFolder("\\").GetTask(RecipeSync.TaskName);
+                if(task.Enabled) task.Enabled=false;
+            } catch(Exception error) {
+                if(error.HResult!=unchecked((int)0x80070002) && error.HResult!=unchecked((int)0x80070003)) throw;
+            }
         }
     }
 
