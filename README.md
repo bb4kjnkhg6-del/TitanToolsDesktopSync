@@ -9,20 +9,20 @@
 
 The app uses the .NET Framework that ships with Windows 10 22H2 and Windows 11. It does not need Node, PowerShell modules, browser extensions, an administrator account, or a running browser. Windows and Task Scheduler must allow you to run desktop apps and create a task for your own account. The build is tested on Windows 11 x64. Other Windows versions and architectures have not been tested on real hardware.
 
-The first release is unsigned. Windows may show an unknown publisher warning. The release publishes a SHA-256 checksum so you can check the file you received. If your computer blocks unsigned software, leave that protection in place.
+The executable is unsigned. Windows may show an unknown publisher warning. The release publishes a SHA-256 checksum so you can check the file you received. If your computer blocks unsigned software, leave that protection in place.
 
 ## Get started
 
-1. Sign in to the Tracker with the Discord account you use in Titan. Open **Settings → Misc → TitanTools Desktop Sync** and select **Get device key**. Guild members with an approved Raider List link receive a key immediately.
-2. Run **TitanToolsDesktopSync.exe** and select your WoW account. Choose a character if the account has multiple saved recipe profiles. Use **Browse** to choose the account folder for a custom WoW installation.
-3. Paste the key into the app and choose **Pair and enable**. The key is shown once. Keep it private and out of screenshots or support requests.
-4. Check the first report. WoW writes the file on logout, exit or /reload. The app checks every five minutes while you’re signed in to Windows, including with its window closed.
+1. Log out of WoW or type `/reload` in game to save your TitanTools data.
+2. Sign in to the Tracker with Discord and open **Settings → Misc → TitanTools Desktop Sync → Get device key**. Guild members with an approved Raider List link receive a key. Keep it private.
+3. Run **TitanToolsDesktopSync.exe** and follow the setup guide. Choose your WoW account, choose a character if prompted, and paste the key. Choose **Pair this PC**.
+4. Choose **Start Background Sync** when ready. The app checks every five minutes while you’re signed in to Windows, including with its window closed. Open **Last sync report** to see what reached the Tracker.
 
-Existing users of the PowerShell setup can start the app and choose **Install quiet background sync**. It uses the existing device key and replaces the background launch task. **Pause / resume** controls the schedule. To uninstall, pause the app, remove its task in Windows Task Scheduler, and remove the TitanToolsRecipeSync folder from your local app data. Ask the guild owner to revoke your key.
+Existing users can run the downloaded update. The app keeps the saved key and the current background sync setting. The installed app lives at `%LOCALAPPDATA%\TitanToolsRecipeSync\TitanToolsDesktopSync.exe`. Choose **Stop Background Sync** to pause scheduled uploads. To uninstall, stop background sync, remove its task in Windows Task Scheduler, and remove the TitanToolsRecipeSync folder from your local app data. Ask the guild owner to revoke your key.
 
 ## Data and controls
 
-Once paired, **This PC is already paired** appears by the empty key field. Open the installed app by pasting %LOCALAPPDATA%\TitanToolsRecipeSync into File Explorer and running **TitanToolsDesktopSync.exe**. The status line shows whether automatic sync is on or paused. **Last sync report** shows the most recent upload or error. The upload time can stay the same when Windows checks and finds no new recipe data.
+The home screen shows whether background sync is running. Drag the helmet header to move the window. **Change setup** opens the account controls. **Enter a new key** asks for confirmation before showing a field. The existing key stays saved until the Tracker verifies the replacement. **Last sync report** shows the most recent upload or error, with **Previous** and **Next** for longer reports. The upload time can stay the same when a check finds no new data.
 
 Only the character names, profession IDs and recipe IDs needed by the directory are uploaded to the Tracker over HTTPS. The app reads the local file as data and does not execute Lua. It does not collect analytics. Windows encrypts the stored key for your Windows user. The guild owner can revoke it.
 
