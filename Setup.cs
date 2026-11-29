@@ -72,6 +72,7 @@ namespace TitanToolsDesktopSync {
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(568, 380);
             body.Padding = new Padding(20, 10, 20, 14);
+            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             viewport.Controls.Add(body);
             windowHeader = BuildWindowHeader();
             Controls.Add(viewport);
@@ -256,6 +257,8 @@ namespace TitanToolsDesktopSync {
             background.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             start.AutoSize = stop.AutoSize = false;
             start.Height = stop.Height = 42;
+            start.Margin = new Padding(0, 3, 3, 3);
+            stop.Margin = new Padding(3, 3, 0, 3);
             start.Dock = stop.Dock = DockStyle.Fill;
             background.Controls.Add(start, 0, 0);
             background.Controls.Add(stop, 1, 0);
@@ -633,6 +636,7 @@ namespace TitanToolsDesktopSync {
             heading.Text = "▸  " + heading.Text;
             heading.TextAlign = ContentAlignment.MiddleLeft;
             heading.Dock = DockStyle.Top;
+            heading.Margin = new Padding(0, 3, 0, 3);
             heading.ForeColor = Gold;
             Add(dashboard, heading);
             heading.Click += delegate { ShowPage(page); page.SelectNextControl(null, true, true, true, false); };
