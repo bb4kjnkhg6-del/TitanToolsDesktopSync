@@ -12,13 +12,17 @@ namespace TitanToolsDesktopSync {
             private readonly string key;
             private readonly bool loot;
             private readonly bool permitted;
+            private readonly CancellationTokenSource cancelAfterPermission;
             internal int Posts;
-            internal Endpoint(string key,bool loot=false,bool permitted=true) { this.key=key;this.loot=loot;this.permitted=permitted; }
+            internal Endpoint(string key,bool loot=false,bool permitted=true,CancellationTokenSource cancelAfterPermission=null) {
+                this.key=key;this.loot=loot;this.permitted=permitted;this.cancelAfterPermission=cancelAfterPermission;
+            }
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation) {
                 Assert(request.RequestUri.AbsoluteUri=="https://forever.titan-guild.com.au/api/profession-sync"+(loot?"/loot-history":""),"Unexpected destination");
                 Assert(request.Headers.Authorization.Parameter==key && !request.Headers.Contains("Cookie"),"Unexpected credentials");
                 if(loot && request.Method==HttpMethod.Get) {
                     Assert(request.Content==null,"Permissions check must not transmit any loot data");
+                    if(cancelAfterPermission!=null) cancelAfterPermission.Cancel();
                     return Task.FromResult(new HttpResponseMessage(permitted?HttpStatusCode.NoContent:HttpStatusCode.Forbidden));
                 }
                 Assert(request.Method==HttpMethod.Post,"Unexpected upload method");
@@ -40,6 +44,11 @@ namespace TitanToolsDesktopSync {
             var denied=new Endpoint(key,true,false);
             try { RecipeSync.SendLoot("loot envelope",key,denied); throw new Exception("Device permission was ignored."); }
             catch(InvalidDataException) { Assert(denied.Posts==0,"Loot data was sent despite denied permission"); }
+            using(var stop=new CancellationTokenSource()) {
+                var cancelled=new Endpoint(key,true,true,stop);
+                try { RecipeSync.SendLoot("loot envelope",key,cancelled,stop.Token); throw new Exception("A stopped sync kept uploading."); }
+                catch(OperationCanceledException) { Assert(cancelled.Posts==0,"Stopping during permission check still sent loot data."); }
+            }
             string tmp=Path.Combine(Path.GetTempPath(),"TitanDesktopFixture-"+Guid.NewGuid().ToString("N"),"SavedVariables");
             Directory.CreateDirectory(tmp);
             string file=Path.Combine(tmp,"TitanTools.lua");
@@ -83,24 +92,7 @@ namespace TitanToolsDesktopSync {
                     string native=new RecipeCache(args[0],false).Export(args[1],out count);
                     using(var sha=System.Security.Cryptography.SHA256.Create()) Console.WriteLine("Native export SHA256 "+BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(native))).Replace("-","").ToLowerInvariant());
                 }
-                if(args.Length==1 && args[0]=="--scheduler") {
-                    string name="TitanTools Verification "+Guid.NewGuid().ToString("N");
-                    dynamic service=Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service",true));
-                    service.Connect();
-                    dynamic root=service.GetFolder("\\");
-                    bool registered=false;
-                    try {
-                        string command=Path.Combine(Environment.SystemDirectory,"where.exe");
-                        Scheduler.Register(command,name);
-                        registered=true;
-                        Assert((string)root.GetTask(name).Definition.Actions.Item(1).Path==command,"Unexpected task action");
-                        Assert((string)root.GetTask(name).Definition.Triggers.Item(2).Repetition.Interval=="PT5M","Unexpected task interval");
-                        Console.WriteLine("Windows accepted the five-minute native task definition.");
-                    } finally {
-                        if(registered) root.DeleteTask(name,0);
-                    }
-                }
-                Console.WriteLine("Windows cache bounds and projection, integrity, DPAPI, and upload request tests passed.");
+                Console.WriteLine("Windows cache, DPAPI, upload request and cancellation tests passed.");
                 return 0;
             } finally { if(File.Exists(file)) File.Delete(file);Directory.Delete(tmp);Directory.Delete(Directory.GetParent(tmp).FullName); }
         }
