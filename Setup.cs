@@ -296,8 +296,9 @@ namespace TitanToolsDesktopSync {
                 card.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, iconSize));
                 card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
                 picture = icon.ToBitmap();
-                card.Controls.Add(new PictureBox { Image = picture, Width = iconSize - 6, Height = iconSize - 6,
-                    SizeMode = PictureBoxSizeMode.Zoom, Margin = Padding.Empty, Anchor = AnchorStyles.Left }, 0, 0);
+                var iconView = new PictureBox { Image = picture, Width = iconSize - 6, Height = iconSize - 6,
+                    SizeMode = PictureBoxSizeMode.Zoom, Margin = Padding.Empty, Anchor = AnchorStyles.Left };
+                card.Controls.Add(iconView, 0, 0);
                 var description = Caption(message, Ink);
                 int width = Font.Height * 17;
                 description.MaximumSize = new Size(width - iconSize - 30, 0);
@@ -309,6 +310,10 @@ namespace TitanToolsDesktopSync {
                 int edge = 12;
                 Location = new Point(work.Left > screen.Bounds.Left ? work.Left + edge : work.Right - Width - edge,
                     work.Top > screen.Bounds.Top ? work.Top + edge : work.Bottom - Height - edge);
+                foreach (Control surface in new Control[] { this, card, iconView, description })
+                    surface.MouseUp += delegate(object sender, MouseEventArgs mouse) {
+                        if (mouse.Button == MouseButtons.Right) Close();
+                    };
                 timeout.Tick += delegate { Close(); };
                 Shown += delegate { timeout.Start(); };
             }

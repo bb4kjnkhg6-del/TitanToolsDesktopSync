@@ -22,7 +22,7 @@ Existing users can run the downloaded update. The app keeps the saved device key
 
 ## Data and controls
 
-The home screen shows whether background sync is running and the last successful upload time. Use the minus button to minimise to the helmet icon in the notification tray. Right-click the helmet to open the window, start or stop background sync, or exit. The close button exits Desktop Sync and ends syncing for the session.
+The home screen shows whether background sync is running and the last successful upload time. Use the minus button to minimise to the helmet icon in the notification tray. Right-click the minimise message to dismiss it. Right-click the helmet to open the window, start or stop background sync, or exit. The close button exits Desktop Sync and ends syncing for the session.
 
 **Settings** has separate switches for launching with Windows and starting sync whenever Desktop Sync launches. Both start off. Turn on Windows startup to reveal **Start minimised in tray** below it. That option sends Windows launches straight to the helmet in the notification tray. Opening Desktop Sync manually shows the window. **Change Setup** opens the account controls. **Enter a new key** asks for confirmation before showing a field. The existing key stays saved until the Tracker verifies the replacement. **Wipe Config** asks for confirmation, clears the local pairing, preferences and report, and returns to first-time setup.
 
