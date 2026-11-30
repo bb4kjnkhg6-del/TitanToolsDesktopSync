@@ -2,6 +2,9 @@
 
 **Find a guild crafter sooner.** Keep the Titan Profession Hub up to date from your TitanTools save. Once you pair your PC, the app quietly checks for fresh recipes so guild members can see who can craft what.
 
+> [!NOTE]
+> **macOS preview.** The guild download currently supports Windows. Test builds for Apple silicon and Intel are available through GitHub Actions. A regular Mac download will follow Apple Developer ID signing, notarisation and testing by Mac guild members. [Track the Mac preview](https://github.com/helloiam-ben/TitanToolsDesktopSync/issues/3).
+
 ## Download
 
 - [Latest Windows release](https://github.com/helloiam-ben/TitanToolsDesktopSync/releases/latest)
