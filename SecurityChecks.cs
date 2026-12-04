@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -6,6 +7,7 @@ using System.Net.Http;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 
 namespace TitanToolsDesktopSync {
     internal static class SecurityChecks {
@@ -73,9 +75,7 @@ namespace TitanToolsDesktopSync {
                 RecipeSync.SendSkills(reports,key,new SkillEndpoint(key,HttpStatusCode.OK,"{}"));
                 throw new Exception("Unexpected profession skill response was accepted.");
             } catch(InvalidDataException) {}
-            var recent=new Report{lastSuccess="2026-12-03T04:00:00Z",lastCheck="2026-12-04T04:00:00Z",checkedNoChanges=true};
-            Assert(Setup.LastCheckSummary(recent).EndsWith("No changes to upload") && Setup.LastSuccessfulSync(recent)!=null,
-                "An unchanged check must retain a separate successful upload time");
+            CheckReportTimestamps();
             var denied=new Endpoint(key,true,false);
             try { RecipeSync.SendLoot("loot envelope",key,denied); throw new Exception("Device permission was ignored."); }
             catch(InvalidDataException) { Assert(denied.Posts==0,"Loot data was sent despite denied permission"); }
@@ -157,6 +157,45 @@ namespace TitanToolsDesktopSync {
                 Console.WriteLine("Windows cache, DPAPI, upload request and cancellation tests passed.");
                 return 0;
             } finally { if(File.Exists(file)) File.Delete(file);Directory.Delete(tmp);Directory.Delete(Directory.GetParent(tmp).FullName); }
+        }
+        private static void CheckReportTimestamps() {
+            const string lastUpload="2026-12-03T04:00:00Z";
+            const string oldCheck="2026-12-04T04:00:00Z";
+            const string failedCheck="2026-12-04T04:05:00Z";
+            const string nextCheck="2026-12-04T04:10:00Z";
+            var serializer=new JavaScriptSerializer();
+            var upload=DateTimeOffset.Parse(lastUpload,CultureInfo.InvariantCulture);
+
+            var oldClient=new Report{lastSuccess=lastUpload};
+            Assert(oldClient.LatestSuccessfulCheckTime()==upload && Setup.ReportHeader(oldClient).EndsWith(upload.ToLocalTime().ToString("g")),
+                "Older reports with an upload must still show a timestamp");
+
+            var recent=new Report{lastSuccess=lastUpload,lastCheck=oldCheck,checkedNoChanges=true};
+            string oldHeader=Setup.ReportHeader(recent);
+            Assert(recent.LatestSuccessfulCheckTime()==DateTimeOffset.Parse(oldCheck,CultureInfo.InvariantCulture),
+                "A successful check in a 1.3.0 report should be retained when upgrading");
+            recent.PreserveSuccessfulCheck();
+            recent.error="The Tracker took too long to reply.";
+            recent.FinishCheck(failedCheck,false);
+            recent=serializer.Deserialize<Report>(serializer.Serialize(recent));
+            Assert(Setup.ReportHeader(recent)==oldHeader && Setup.LastCheckSummary(recent).EndsWith("See sync report")
+                && recent.lastCheck==failedCheck && !recent.checkedNoChanges,
+                "A failed check on the upgraded client must retain the prior success and show the latest attempt");
+
+            recent.error=null;
+            recent.FinishCheck(nextCheck,false);
+            recent=serializer.Deserialize<Report>(serializer.Serialize(recent));
+            Assert(Setup.ReportHeader(recent).EndsWith(DateTimeOffset.Parse(nextCheck,CultureInfo.InvariantCulture).ToLocalTime().ToString("g"))
+                && Setup.LastCheckSummary(recent).EndsWith("No changes to upload") && Setup.LastSuccessfulSync(recent)==upload.ToLocalTime().ToString("g"),
+                "An unchanged successful check advances the persisted header and retains the upload time");
+
+            var partial=new Report();
+            partial.PreserveSuccessfulCheck();
+            partial.lastSuccess=lastUpload;
+            partial.skills=new SkillsReport{unavailableUntil=1};
+            partial.FinishCheck(failedCheck,true);
+            Assert(Setup.ReportHeader(partial)=="Last sync report" && Setup.LastSuccessfulSync(partial)!=null,
+                "A partial upload must not be reported as a completed check");
         }
         private static long Digest(string value) {
             long hash=0;

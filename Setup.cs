@@ -838,7 +838,7 @@ namespace TitanToolsDesktopSync {
             try {
                 var latest = RecipeSync.ReadReport();
                 SetCheckSummary(LastCheckSummary(latest));
-                SetReportTime(LastSuccessfulSync(latest));
+                SetReportTime(latest);
                 UpdateReport(FormatReport(latest));
             } catch (Exception error) {
                 SetCheckSummary(null);
@@ -856,26 +856,26 @@ namespace TitanToolsDesktopSync {
             DateTimeOffset checkedAt;
             if (latest == null || !DateTimeOffset.TryParse(latest.lastCheck, CultureInfo.InvariantCulture, DateTimeStyles.None, out checkedAt)) return null;
             string summary = "Last checked " + checkedAt.ToLocalTime().ToString("g");
-            if (latest.error != null || latest.skills != null && latest.skills.error != null || latest.loot != null && latest.loot.error != null)
-                return summary + " · See sync report";
-            if (latest.skills != null && latest.skills.unavailableUntil != 0) return summary + " · Skill uploads unavailable";
+            if (latest.CheckFailed) return summary + " · See sync report";
+            if (latest.SkillUploadsUnavailable) return summary + " · Skill uploads unavailable";
             return latest.checkedNoChanges ? summary + " · No changes to upload" : summary;
         }
 
-        private void SetReportTime(string lastSuccess) {
-            reportToggle.Text = lastSuccess == null ? "Last sync report" : "Last sync report   ·   " + lastSuccess;
+        private void SetReportTime(Report latest) {
+            reportToggle.Text = ReportHeader(latest);
+            string lastSuccess = LastSuccessfulSync(latest);
             reportTime.Text = lastSuccess == null ? "" : "Last successful upload   ·   " + lastSuccess;
             reportTime.Visible = lastSuccess != null;
         }
 
+        internal static string ReportHeader(Report latest) {
+            var check = latest == null ? null : latest.LatestSuccessfulCheckTime();
+            return check.HasValue ? "Last sync report   ·   " + check.Value.ToLocalTime().ToString("g") : "Last sync report";
+        }
+
         internal static string LastSuccessfulSync(Report latest) {
-            if (latest == null) return null;
-            DateTimeOffset last = DateTimeOffset.MinValue;
-            foreach (string stamp in new[] {latest.lastSuccess, latest.skills==null?null:latest.skills.lastSuccess, latest.loot==null?null:latest.loot.lastSuccess}) {
-                DateTimeOffset date;
-                if (DateTimeOffset.TryParse(stamp, CultureInfo.InvariantCulture, DateTimeStyles.None, out date) && date > last) last = date;
-            }
-            return last == DateTimeOffset.MinValue ? null : last.ToLocalTime().ToString("g");
+            var upload = latest == null ? null : latest.LatestUploadTime();
+            return upload.HasValue ? upload.Value.ToLocalTime().ToString("g") : null;
         }
 
         private void UpdateReport(string text, bool reflow = false) {

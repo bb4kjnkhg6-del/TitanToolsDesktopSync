@@ -25,11 +25,11 @@ Existing users can run the downloaded update. The app keeps the saved device key
 
 ## Data and controls
 
-The home screen shows whether background sync is running and the last successful upload time. Use the minus button to minimise to the helmet icon in the notification tray. Right-click the minimise message to dismiss it. Right-click the helmet to open the window, start or stop background sync, or exit. The close button exits Desktop Sync and ends syncing for the session.
+The home screen shows whether background sync is running and the time of the last successful check on **Last sync report**. Use the minus button to minimise to the helmet icon in the notification tray. Right-click the minimise message to dismiss it. Right-click the helmet to open the window, start or stop background sync, or exit. The close button exits Desktop Sync and ends syncing for the session.
 
 **Settings** has separate switches for launching with Windows and starting sync whenever Desktop Sync launches. Both start off. Turn on Windows startup to reveal **Start minimised in tray** below it. That option sends Windows launches straight to the helmet in the notification tray. Opening Desktop Sync manually shows the window. **Change Setup** opens the account controls. **Enter a new key** asks for confirmation before showing a field. The existing key stays saved until the Tracker verifies the replacement. **Wipe Config** asks for confirmation, clears the local pairing, preferences and report, and returns to first-time setup.
 
-**Last sync report** shows when the app last checked, what reached the Tracker and any errors. Use **Previous** and **Next** for longer reports. When there are no changes, the check time advances and the upload time stays at the last successful upload.
+Open **Last sync report** to see the latest attempted check, the last successful upload and any errors. Use **Previous** and **Next** for longer reports. A successful check advances the button time even when there are no changes to upload.
 
 The app sends character names, learned recipe IDs, reported profession ranks and caps, and eligible loot awards to the Tracker over HTTPS. It reads the local file as data, runs no Lua, and collects no analytics. Windows encrypts the stored key for your Windows user. The guild owner can revoke it.
 
