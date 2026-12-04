@@ -18,8 +18,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("TitanTools Desktop Sync")]
 [assembly: AssemblyProduct("TitanTools Desktop Sync")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.3.1.0")]
+[assembly: AssemblyFileVersion("1.3.1.0")]
 
 namespace TitanToolsDesktopSync {
     internal static class Program {
@@ -68,11 +68,51 @@ namespace TitanToolsDesktopSync {
         public string profileId {get;set;}
         public string lastSuccess {get;set;}
         public string lastCheck {get;set;}
+        public string lastSuccessfulCheck {get;set;}
         public bool checkedNoChanges {get;set;}
         public string error {get;set;}
         public SyncResult result {get;set;}
         public LootReport loot {get;set;}
         public SkillsReport skills {get;set;}
+
+        internal bool CheckFailed {
+            get { return !String.IsNullOrEmpty(error) || skills!=null && !String.IsNullOrEmpty(skills.error)
+                || loot!=null && !String.IsNullOrEmpty(loot.error); }
+        }
+        internal bool SkillUploadsUnavailable { get { return skills!=null && skills.unavailableUntil!=0; } }
+
+        internal DateTimeOffset? LatestUploadTime() {
+            DateTimeOffset latest=DateTimeOffset.MinValue;
+            foreach(string stamp in new[]{lastSuccess,skills==null?null:skills.lastSuccess,loot==null?null:loot.lastSuccess}) {
+                var date=ReadTime(stamp);
+                if(date.HasValue && date.Value>latest) latest=date.Value;
+            }
+            return latest==DateTimeOffset.MinValue ? (DateTimeOffset?)null : latest;
+        }
+
+        internal DateTimeOffset? LatestSuccessfulCheckTime() {
+            if(lastSuccessfulCheck!=null) return ReadTime(lastSuccessfulCheck);
+            return (!CheckFailed && !SkillUploadsUnavailable ? ReadTime(lastCheck) : null) ?? LatestUploadTime();
+        }
+
+        internal void PreserveSuccessfulCheck() {
+            if(lastSuccessfulCheck!=null) return;
+            var previous=LatestSuccessfulCheckTime();
+            // An empty value distinguishes a migrated report with no successful check from an older report.
+            lastSuccessfulCheck=previous.HasValue ? previous.Value.ToString("o",CultureInfo.InvariantCulture) : "";
+        }
+
+        internal void FinishCheck(string time,bool uploaded) {
+            lastCheck=time;
+            bool successful=!CheckFailed && !SkillUploadsUnavailable;
+            checkedNoChanges=successful && !uploaded;
+            if(successful) lastSuccessfulCheck=time;
+        }
+
+        private static DateTimeOffset? ReadTime(string value) {
+            DateTimeOffset parsed;
+            return DateTimeOffset.TryParse(value,CultureInfo.InvariantCulture,DateTimeStyles.None,out parsed) ? parsed : (DateTimeOffset?)null;
+        }
     }
     internal sealed class LootReport {
         public string fingerprint {get;set;}
@@ -199,12 +239,12 @@ namespace TitanToolsDesktopSync {
             var previous=ReadReport() ?? new Report();
             if(previous.profileId!=settings.profileId) previous=new Report {profileId=settings.profileId};
             string lastReport=Json().Serialize(previous);
+            previous.PreserveSuccessfulCheck();
             RecipeCache cache=null;
             string sourceError=TrySync(delegate { cache=new RecipeCache(settings.source,true); });
             if(sourceError!=null) {
                 previous.error=sourceError;
-                previous.lastCheck=ReportTime();
-                previous.checkedNoChanges=false;
+                previous.FinishCheck(ReportTime(),false);
                 if(Json().Serialize(previous)!=lastReport) Save(ReportFile,previous);
                 return 1;
             }
@@ -274,10 +314,8 @@ namespace TitanToolsDesktopSync {
                     uploaded=true;
                 },cancellation);
                 cancellation.ThrowIfCancellationRequested();
-                bool failed=previous.error!=null || skills.error!=null || loot.error!=null;
-                previous.lastCheck=ReportTime();
-                previous.checkedNoChanges=!uploaded && !failed && skills.unavailableUntil==0;
-                return failed ? 1 : 0;
+                previous.FinishCheck(ReportTime(),uploaded);
+                return previous.CheckFailed ? 1 : 0;
             } finally {
                 if(Json().Serialize(previous)!=lastReport) Save(ReportFile,previous);
             }
