@@ -31,7 +31,7 @@ namespace TitanToolsDesktopSync {
         private readonly CheckBox collector = new CheckBox {
             Text = "Include guild reports (collector keys)", AutoSize = true, ForeColor = Muted, BackColor = Canvas
         };
-        private readonly Label state = Caption("", Ink), stateHint = Caption("", Muted), notice = Caption("", Gold);
+        private readonly Label state = Caption("", Ink), stateHint = Caption("", Muted), checkSummary = Caption("", Muted), notice = Caption("", Gold);
         private readonly TableLayoutPanel characterRow = new TableLayoutPanel {
             ColumnCount = 2, AutoSize = true, Dock = DockStyle.Top, Margin = Padding.Empty
         };
@@ -437,6 +437,8 @@ namespace TitanToolsDesktopSync {
             state.ForeColor = Gold;
             Add(dashboard, state);
             Add(dashboard, stateHint);
+            checkSummary.Visible = false;
+            Add(dashboard, checkSummary);
             var background = new TableLayoutPanel {
                 ColumnCount = 2, RowCount = 1, Dock = DockStyle.Top, Height = 48, Margin = new Padding(0, 13, 0, 16)
             };
@@ -835,12 +837,29 @@ namespace TitanToolsDesktopSync {
             RefreshBackgroundState();
             try {
                 var latest = RecipeSync.ReadReport();
+                SetCheckSummary(LastCheckSummary(latest));
                 SetReportTime(LastSuccessfulSync(latest));
                 UpdateReport(FormatReport(latest));
             } catch (Exception error) {
+                SetCheckSummary(null);
                 SetReportTime(null);
                 UpdateReport("The last sync report could not be read. " + error.Message);
             }
+        }
+
+        private void SetCheckSummary(string summary) {
+            checkSummary.Text = summary ?? "";
+            checkSummary.Visible = summary != null;
+        }
+
+        internal static string LastCheckSummary(Report latest) {
+            DateTimeOffset checkedAt;
+            if (latest == null || !DateTimeOffset.TryParse(latest.lastCheck, CultureInfo.InvariantCulture, DateTimeStyles.None, out checkedAt)) return null;
+            string summary = "Last checked " + checkedAt.ToLocalTime().ToString("g");
+            if (latest.error != null || latest.skills != null && latest.skills.error != null || latest.loot != null && latest.loot.error != null)
+                return summary + " · See sync report";
+            if (latest.skills != null && latest.skills.unavailableUntil != 0) return summary + " · Skill uploads unavailable";
+            return latest.checkedNoChanges ? summary + " · No changes to upload" : summary;
         }
 
         private void SetReportTime(string lastSuccess) {
@@ -849,14 +868,14 @@ namespace TitanToolsDesktopSync {
             reportTime.Visible = lastSuccess != null;
         }
 
-        private static string LastSuccessfulSync(Report latest) {
+        internal static string LastSuccessfulSync(Report latest) {
             if (latest == null) return null;
-            DateTimeOffset recipes, loot = default(DateTimeOffset);
-            bool hasRecipes = DateTimeOffset.TryParse(latest.lastSuccess, CultureInfo.InvariantCulture, DateTimeStyles.None, out recipes);
-            bool hasLoot = latest.loot != null && DateTimeOffset.TryParse(latest.loot.lastSuccess, CultureInfo.InvariantCulture, DateTimeStyles.None, out loot);
-            if (!hasRecipes && !hasLoot) return null;
-            if (!hasLoot || hasRecipes && recipes >= loot) return recipes.ToLocalTime().ToString("g");
-            return loot.ToLocalTime().ToString("g");
+            DateTimeOffset last = DateTimeOffset.MinValue;
+            foreach (string stamp in new[] {latest.lastSuccess, latest.skills==null?null:latest.skills.lastSuccess, latest.loot==null?null:latest.loot.lastSuccess}) {
+                DateTimeOffset date;
+                if (DateTimeOffset.TryParse(stamp, CultureInfo.InvariantCulture, DateTimeStyles.None, out date) && date > last) last = date;
+            }
+            return last == DateTimeOffset.MinValue ? null : last.ToLocalTime().ToString("g");
         }
 
         private void UpdateReport(string text, bool reflow = false) {
@@ -907,11 +926,22 @@ namespace TitanToolsDesktopSync {
         private static string FormatReport(Report latest) {
             if (latest == null) return "No sync report yet.";
             var text = new StringBuilder();
+            string check = LastCheckSummary(latest);
+            if (check != null) text.AppendLine(check);
             if (!String.IsNullOrEmpty(latest.error)) text.AppendLine(latest.error);
             if (latest.result != null) {
                 AppendTime(text, "Last recipe upload ", latest.lastSuccess);
                 text.AppendLine(latest.result.saved + " saved, " + latest.result.unchanged + " unchanged, " + latest.result.held + " held for review.");
                 foreach (var row in latest.result.skipped ?? new Skip[0])
+                    text.AppendLine(row.character + " · " + ProfessionName(row.profession) + " · " + row.reason);
+            }
+            var skills = latest.skills;
+            if (skills != null && !String.IsNullOrEmpty(skills.error)) text.AppendLine("Profession skills: " + skills.error);
+            if (skills != null && skills.unavailableUntil != 0) text.AppendLine("Profession skill uploads are unavailable on the Tracker.");
+            if (skills != null && skills.result != null) {
+                text.AppendLine("Profession skills: " + skills.result.saved + " saved, " + skills.result.unchanged + " unchanged.");
+                AppendTime(text, "Last skill upload ", skills.lastSuccess);
+                foreach (var row in skills.result.skipped ?? new Skip[0])
                     text.AppendLine(row.character + " · " + ProfessionName(row.profession) + " · " + row.reason);
             }
             var loot = latest.loot;
@@ -935,11 +965,14 @@ namespace TitanToolsDesktopSync {
                 case 164: return "Blacksmithing";
                 case 165: return "Leatherworking";
                 case 171: return "Alchemy";
+                case 182: return "Herbalism";
                 case 185: return "Cooking";
                 case 186: return "Mining";
                 case 197: return "Tailoring";
                 case 202: return "Engineering";
                 case 333: return "Enchanting";
+                case 356: return "Fishing";
+                case 393: return "Skinning";
                 default: return "Profession " + id;
             }
         }
@@ -971,7 +1004,7 @@ namespace TitanToolsDesktopSync {
                 ShowReportPage();
             }
             int lineWidth = width - body.Padding.Horizontal - 5;
-            foreach (Label label in intro.Controls.OfType<Label>().Concat(new[] { notice, state, stateHint }))
+            foreach (Label label in intro.Controls.OfType<Label>().Concat(new[] { notice, state, stateHint, checkSummary }))
                 label.MaximumSize = new Size(lineWidth, 0);
             launchAtStartup.MaximumSize = startOnLaunch.MaximumSize = new Size(lineWidth, 0);
             startMinimised.MaximumSize = new Size(Math.Max(1, lineWidth - startMinimised.Margin.Left), 0);
