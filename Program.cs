@@ -18,8 +18,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("TitanTools Desktop Sync")]
 [assembly: AssemblyProduct("TitanTools Desktop Sync")]
-[assembly: AssemblyVersion("1.2.0.4")]
-[assembly: AssemblyFileVersion("1.2.0.4")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 
 namespace TitanToolsDesktopSync {
     internal static class Program {
@@ -67,9 +67,12 @@ namespace TitanToolsDesktopSync {
         public string fingerprint {get;set;}
         public string profileId {get;set;}
         public string lastSuccess {get;set;}
+        public string lastCheck {get;set;}
+        public bool checkedNoChanges {get;set;}
         public string error {get;set;}
         public SyncResult result {get;set;}
         public LootReport loot {get;set;}
+        public SkillsReport skills {get;set;}
     }
     internal sealed class LootReport {
         public string fingerprint {get;set;}
@@ -80,6 +83,26 @@ namespace TitanToolsDesktopSync {
     internal sealed class LootResult {
         public int added {get;set;}
         public int duplicates {get;set;}
+    }
+    internal sealed class SkillsReport {
+        public long snapshotAt {get;set;}
+        public string fingerprint {get;set;}
+        public string error {get;set;}
+        public string lastSuccess {get;set;}
+        public long unavailableUntil {get;set;}
+        public SkillResult result {get;set;}
+    }
+    internal sealed class SkillResult {
+        public int saved {get;set;}
+        public int unchanged {get;set;}
+        public Skip[] skipped {get;set;}
+    }
+    internal sealed class SkillReportRow {
+        public string character {get;set;}
+        public int profession {get;set;}
+        public int skill {get;set;}
+        public int max {get;set;}
+        public long seen {get;set;}
     }
     internal sealed class SyncResult {
         public int saved {get;set;}
@@ -180,25 +203,25 @@ namespace TitanToolsDesktopSync {
             string sourceError=TrySync(delegate { cache=new RecipeCache(settings.source,true); });
             if(sourceError!=null) {
                 previous.error=sourceError;
+                previous.lastCheck=ReportTime();
+                previous.checkedNoChanges=false;
                 if(Json().Serialize(previous)!=lastReport) Save(ReportFile,previous);
                 return 1;
             }
             string token=null;
             Func<string> key=()=>token ?? (token=Unprotect(settings.protectedKey));
+            bool uploaded=false;
             try {
                 previous.error=TrySync(delegate {
-                    string owner=settings.owner;
-                    if(String.IsNullOrEmpty(owner)) {
-                        var profiles=cache.Characters();
-                        if(profiles.Length!=1) return;
-                        owner=profiles[0].Id;
-                    }
+                    string owner=ResolveOwner(settings,cache);
+                    if(owner==null) return;
                     int count;
-                    string text=cache.Export(owner,out count,settings.includeGuildCache);
+                    string text=cache.Export(owner,out count,settings.includeGuildCache,allowEmpty:true);
+                    if(text==null) return;
                     string hash=Fingerprint(text);
                     if(previous.error==null && previous.fingerprint==hash) {
                         if(previous.snapshotAt==cache.SnapshotAt) return;
-                        if(previous.result!=null && previous.result.held==0 && previous.result.skipped.Length==0) {
+                        if(previous.result!=null && previous.result.held==0 && (previous.result.skipped ?? new Skip[0]).Length==0) {
                             previous.snapshotAt=cache.SnapshotAt;
                             return;
                         }
@@ -208,6 +231,34 @@ namespace TitanToolsDesktopSync {
                     previous.snapshotAt=cache.SnapshotAt;
                     previous.fingerprint=hash;
                     previous.lastSuccess=ReportTime();
+                    uploaded=true;
+                },cancellation);
+                cancellation.ThrowIfCancellationRequested();
+                var skills=previous.skills ?? (previous.skills=new SkillsReport());
+                skills.error=TrySync(delegate {
+                    if(skills.unavailableUntil>DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) return;
+                    string owner=ResolveOwner(settings,cache);
+                    if(owner==null) return;
+                    var reports=cache.ExportSkills(owner,settings.includeGuildCache);
+                    if(reports.Length==0) return;
+                    string hash=Fingerprint(Json().Serialize(reports));
+                    if(skills.error==null && skills.fingerprint==hash && skills.result!=null &&
+                        (skills.snapshotAt==cache.SnapshotAt || (skills.result.skipped ?? new Skip[0]).Length==0)) {
+                        skills.snapshotAt=cache.SnapshotAt;
+                        return;
+                    }
+                    cancellation.ThrowIfCancellationRequested();
+                    var result=SendSkills(reports,key(),null,cancellation);
+                    if(result==null) {
+                        skills.unavailableUntil=DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeMilliseconds();
+                        return;
+                    }
+                    skills.unavailableUntil=0;
+                    skills.result=result;
+                    skills.snapshotAt=cache.SnapshotAt;
+                    skills.fingerprint=hash;
+                    skills.lastSuccess=ReportTime();
+                    uploaded=true;
                 },cancellation);
                 cancellation.ThrowIfCancellationRequested();
                 var loot=previous.loot ?? (previous.loot=new LootReport());
@@ -220,12 +271,21 @@ namespace TitanToolsDesktopSync {
                     loot.result=SendLoot(text,key(),null,cancellation);
                     loot.fingerprint=hash;
                     loot.lastSuccess=ReportTime();
+                    uploaded=true;
                 },cancellation);
                 cancellation.ThrowIfCancellationRequested();
-                return previous.error!=null || loot.error!=null ? 1 : 0;
+                bool failed=previous.error!=null || skills.error!=null || loot.error!=null;
+                previous.lastCheck=ReportTime();
+                previous.checkedNoChanges=!uploaded && !failed && skills.unavailableUntil==0;
+                return failed ? 1 : 0;
             } finally {
                 if(Json().Serialize(previous)!=lastReport) Save(ReportFile,previous);
             }
+        }
+        private static string ResolveOwner(Settings settings,RecipeCache cache) {
+            if(!String.IsNullOrEmpty(settings.owner)) return settings.owner;
+            var profiles=cache.Characters();
+            return profiles.Length==1 ? profiles[0].Id : null;
         }
         private static string ReportTime() { return DateTimeOffset.UtcNow.ToString("o",CultureInfo.InvariantCulture); }
         private static string TrySync(Action action,CancellationToken cancellation=default(CancellationToken)) {
@@ -238,7 +298,7 @@ namespace TitanToolsDesktopSync {
             catch(DecoderFallbackException) { return "The TitanTools save contains invalid text."; }
             catch(IOException error) { return error.Message; }
         }
-        private const string RecipeRoute="api/profession-sync", LootRoute=RecipeRoute+"/loot-history";
+        private const string RecipeRoute="api/profession-sync", LootRoute=RecipeRoute+"/loot-history", SkillsRoute=RecipeRoute+"/skills";
         internal static SyncResult Send(string text,long time,string key,HttpMessageHandler handler=null,CancellationToken cancellation=default(CancellationToken)) {
             using(var client=Connect(key,handler)) {
                 var answer=Send<SyncResult>(client,RecipeRoute,new {text=text,snapshotAt=time},key,cancellation);
@@ -254,6 +314,17 @@ namespace TitanToolsDesktopSync {
                 if(answer==null || answer.added<0 || answer.added>500 || answer.duplicates<0 || answer.duplicates>500
                     || answer.added+answer.duplicates<1 || answer.added+answer.duplicates>500)
                     throw new InvalidDataException("The Tracker returned an invalid loot sync report.");
+                return answer;
+            }
+        }
+        internal static SkillResult SendSkills(SkillReportRow[] reports,string key,HttpMessageHandler handler=null,CancellationToken cancellation=default(CancellationToken)) {
+            using(var client=Connect(key,handler)) {
+                bool unavailable;
+                var answer=Send<SkillResult>(client,SkillsRoute,new {reports=reports},key,cancellation,out unavailable);
+                if(unavailable) return null;
+                if(answer==null || answer.skipped==null || answer.saved<0 || answer.unchanged<0
+                    || (long)answer.saved+answer.unchanged+answer.skipped.Length!=reports.Length)
+                    throw new InvalidDataException("The Tracker returned an invalid profession skill report.");
                 return answer;
             }
         }
@@ -286,23 +357,42 @@ namespace TitanToolsDesktopSync {
             return request;
         }
         private static T Send<T>(HttpClient client,string route,object body,string key,CancellationToken cancellation) {
+            bool unavailable;
+            return Send<T>(client,route,body,key,cancellation,out unavailable);
+        }
+        private static T Send<T>(HttpClient client,string route,object body,string key,CancellationToken cancellation,out bool unavailable) {
+            unavailable=false;
             cancellation.ThrowIfCancellationRequested();
             using(var request=NewRequest(HttpMethod.Post,route,key)) {
                 request.Content=new StringContent(Json().Serialize(body),Encoding.UTF8,"application/json");
                 using(var reply=client.SendAsync(request,cancellation).GetAwaiter().GetResult()) {
-                    CheckStatus(reply,route==LootRoute);
+                    if(route==SkillsRoute && SkillRouteUnavailable(reply)) {
+                        unavailable=true;
+                        return default(T);
+                    }
+                    CheckStatus(reply,route==LootRoute,route==SkillsRoute);
                     try { return Json().Deserialize<T>(reply.Content.ReadAsStringAsync().GetAwaiter().GetResult()); }
                     catch(ArgumentException) { throw new InvalidDataException("The Tracker returned an invalid sync report."); }
                     catch(InvalidOperationException) { throw new InvalidDataException("The Tracker returned an invalid sync report."); }
                 }
             }
         }
-        private static void CheckStatus(HttpResponseMessage reply,bool loot) {
+        private static bool SkillRouteUnavailable(HttpResponseMessage reply) {
+            if(reply.StatusCode==HttpStatusCode.NotFound || reply.StatusCode==HttpStatusCode.MethodNotAllowed) return true;
+            // Existing Tracker builds return the website's sign-in response for an unrecognised API route.
+            if(reply.StatusCode!=HttpStatusCode.Unauthorized || reply.Content==null) return false;
+            try {
+                var body=Json().Deserialize<SyncResult>(reply.Content.ReadAsStringAsync().GetAwaiter().GetResult());
+                return body!=null && body.error=="Sign in with Discord";
+            } catch(ArgumentException) { return false; }
+            catch(InvalidOperationException) { return false; }
+        }
+        private static void CheckStatus(HttpResponseMessage reply,bool loot,bool skills=false) {
             if(reply.IsSuccessStatusCode) return;
             string error;
             switch((int)reply.StatusCode) {
                 case 401:error="This device key has been revoked or is no longer valid.";break;
-                case 403:error="Current guild access and an approved character link are required to sync "+(loot?"loot history.":"recipes.");break;
+                case 403:error="Current guild access and an approved character link are required to sync "+(loot?"loot history.":skills?"profession skills.":"recipes.");break;
                 case 404:case 405:error=loot ? "The Tracker has not enabled loot history uploads yet." : "Tracker sync returned HTTP "+(int)reply.StatusCode+".";break;
                 case 409:error="Wait for WoW to write a newer save, then try again.";break;
                 case 429:case 503:error="The Tracker is busy. The next scheduled check will retry.";break;

@@ -1,6 +1,6 @@
 # TitanTools Desktop Sync
 
-**Find a guild crafter sooner.** Keep the Titan Profession Hub up to date from your TitanTools save. Once you pair your PC, the app quietly checks for fresh recipes so guild members can see who can craft what.
+**Find a guild crafter sooner.** Keep recipes and profession ranks in Titan’s Profession Hub up to date from your TitanTools save. Guild members can look up who can craft an item or help with gathering.
 
 > [!NOTE]
 > **macOS preview.** The guild download currently supports Windows. Test builds for Apple silicon and Intel are available through GitHub Actions. A regular Mac download will follow Apple Developer ID signing, notarisation and testing by Mac guild members. [Track the Mac preview](https://github.com/helloiam-ben/TitanToolsDesktopSync/issues/3).
@@ -29,13 +29,13 @@ The home screen shows whether background sync is running and the last successful
 
 **Settings** has separate switches for launching with Windows and starting sync whenever Desktop Sync launches. Both start off. Turn on Windows startup to reveal **Start minimised in tray** below it. That option sends Windows launches straight to the helmet in the notification tray. Opening Desktop Sync manually shows the window. **Change Setup** opens the account controls. **Enter a new key** asks for confirmation before showing a field. The existing key stays saved until the Tracker verifies the replacement. **Wipe Config** asks for confirmation, clears the local pairing, preferences and report, and returns to first-time setup.
 
-**Last sync report** shows recent uploads or errors, with **Previous** and **Next** for longer reports. The upload time can stay the same when a check finds no new data.
+**Last sync report** shows when the app last checked, what reached the Tracker and any errors. Use **Previous** and **Next** for longer reports. When there are no changes, the check time advances and the upload time stays at the last successful upload.
 
-Only the character names, profession IDs and recipe IDs needed by the directory are uploaded to the Tracker over HTTPS. The app reads the local file as data and does not execute Lua. It does not collect analytics. Windows encrypts the stored key for your Windows user. The guild owner can revoke it.
+The app sends character names, learned recipe IDs, reported profession ranks and caps, and eligible loot awards to the Tracker over HTTPS. It reads the local file as data, runs no Lua, and collects no analytics. Windows encrypts the stored key for your Windows user. The guild owner can revoke it.
 
 The Tracker saves new and additive lists. It flags characters from guild collector uploads that are missing from the Raider List, and skips ambiguous matches. The guild owner reviews proposed removals under **Officer Hub → TitanTools imports → Recipe sync**. Unchanged files are skipped.
 
-Keys requested by members can update only characters linked to the requesting Tracker account. The app sends the selected character’s recipes by default. For an owner-managed guild collector, select **Include guild reports** during pairing to submit other cached guild lists. Use a separate key for each device you authorise.
+Keys requested by members can update recipes and skills only for characters linked to the requesting Tracker account. For an owner-managed guild collector, select **Include guild reports** during pairing to submit cached guild recipes and profession skills. Use a separate key for each device you authorise.
 
 ### Guild loot history
 

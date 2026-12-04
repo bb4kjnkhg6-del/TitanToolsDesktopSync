@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -34,6 +35,23 @@ namespace TitanToolsDesktopSync {
                 });
             }
         }
+        private sealed class SkillEndpoint : HttpMessageHandler {
+            private readonly string key;
+            private readonly HttpStatusCode status;
+            private readonly string response;
+            internal SkillEndpoint(string key,HttpStatusCode status=HttpStatusCode.OK,string response="{\"saved\":1,\"unchanged\":0,\"skipped\":[]}") {
+                this.key=key;this.status=status;this.response=response;
+            }
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancellation) {
+                Assert(request.RequestUri.AbsoluteUri=="https://forever.titan-guild.com.au/api/profession-sync/skills"
+                    && request.Method==HttpMethod.Post,"Unexpected profession skill request");
+                Assert(request.Headers.Authorization.Parameter==key && !request.Headers.Contains("Cookie"),"Unexpected profession skill credentials");
+                string body=request.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                Assert(body=="{\"reports\":[{\"character\":\"Sample Smith\",\"profession\":356,\"skill\":90,\"max\":150,\"seen\":1700000000000}]}"
+                    && !body.Contains(key),"Profession skill upload must transmit only the supplied rank report");
+                return Task.FromResult(new HttpResponseMessage(status){Content=new StringContent(response,Encoding.UTF8,"application/json")});
+            }
+        }
         internal static void Assert(bool condition,string message) { if(!condition) throw new InvalidOperationException(message); }
         private static int Main(string[] args) {
             string key="titan_recipe_"+new String('A',43);
@@ -41,6 +59,23 @@ namespace TitanToolsDesktopSync {
             Assert(!encrypted.Contains(key) && RecipeSync.Unprotect(encrypted)==key,"Windows user encryption did not round-trip");
             Assert(RecipeSync.Send("recipe envelope",123,key,new Endpoint(key)).saved==1,"Expected bounded Tracker JSON report");
             Assert(RecipeSync.SendLoot("loot envelope",key,new Endpoint(key,true)).added==1,"Expected loot-only HTTP report");
+            var reports=new[]{new SkillReportRow{character="Sample Smith",profession=356,skill=90,max=150,seen=1700000000000}};
+            Assert(RecipeSync.SendSkills(reports,key,new SkillEndpoint(key)).saved==1,"Expected an independent skill sync report");
+            foreach(var status in new[]{HttpStatusCode.NotFound,HttpStatusCode.MethodNotAllowed})
+                Assert(RecipeSync.SendSkills(reports,key,new SkillEndpoint(key,status))==null,"Older Trackers must leave skill sync unavailable");
+            Assert(RecipeSync.SendSkills(reports,key,new SkillEndpoint(key,HttpStatusCode.Unauthorized,"{\"error\":\"Sign in with Discord\"}"))==null,
+                "An old website sign-in response means the skill route is unavailable");
+            try {
+                RecipeSync.SendSkills(reports,key,new SkillEndpoint(key,HttpStatusCode.Unauthorized,"{\"error\":\"Device key revoked\"}"));
+                throw new Exception("A rejected key was mistaken for an unavailable route.");
+            } catch(InvalidDataException error) { Assert(error.Message.Contains("revoked"),"Expected the device key warning"); }
+            try {
+                RecipeSync.SendSkills(reports,key,new SkillEndpoint(key,HttpStatusCode.OK,"{}"));
+                throw new Exception("Unexpected profession skill response was accepted.");
+            } catch(InvalidDataException) {}
+            var recent=new Report{lastSuccess="2026-12-03T04:00:00Z",lastCheck="2026-12-04T04:00:00Z",checkedNoChanges=true};
+            Assert(Setup.LastCheckSummary(recent).EndsWith("No changes to upload") && Setup.LastSuccessfulSync(recent)!=null,
+                "An unchanged check must retain a separate successful upload time");
             var denied=new Endpoint(key,true,false);
             try { RecipeSync.SendLoot("loot envelope",key,denied); throw new Exception("Device permission was ignored."); }
             catch(InvalidDataException) { Assert(denied.Posts==0,"Loot data was sent despite denied permission"); }
@@ -53,15 +88,35 @@ namespace TitanToolsDesktopSync {
             Directory.CreateDirectory(tmp);
             string file=Path.Combine(tmp,"TitanTools.lua");
             try {
-                string sample="TitanToolsProfessionCache = { [\"version\"]=1, [\"owners\"]={[\"Player-1\"]={[\"name\"]=\"Sample Smith\",[\"professions\"]={[165]={[\"revision\"]=100,[\"digest\"]=\""+Digest("2149")+"\","+
-                    "[\"ids\"]={2149}},[356]={[\"revision\"]=100,[\"digest\"]=\""+Digest("33095")+"\",[\"ids\"]={33095}}}}} }\nTitanToolsData={ [\"unrelated\"]=\"Private\" }";
+                string sample="TitanToolsProfessionCache = { [\"version\"]=1, [\"owners\"]={[\"Player-1\"]={[\"name\"]=\"Sample Smith\","+
+                    "[\"skills\"]=\"165:240:300,356:90:150,633:55:300\",[\"skillsSeen\"]=1700000000,[\"professions\"]={"+
+                    "[165]={[\"revision\"]=100,[\"digest\"]=\""+Digest("2149")+"\",[\"ids\"]={2149}},"+
+                    "[356]={[\"revision\"]=100,[\"digest\"]=\""+Digest("33095")+"\",[\"ids\"]={33095}}}}},"+
+                    "[\"skills\"]={[\"one\"]={[\"name\"]=\"Guild Gatherer\",[\"csv\"]=\"182:75:150,356:140:300,393:100:300\",[\"seen\"]=1700000100},"+
+                    "[\"two\"]={[\"name\"]=\"Guild-Gatherer\",[\"csv\"]=\"356:80:150\",[\"seen\"]=1700000050},"+
+                    "[\"own\"]={[\"name\"]=\"sample-smith\",[\"csv\"]=\"356:290:300\",[\"seen\"]=1700000200}},"+
+                    "[\"ownership\"]={[\"guild\"]={[\"name\"]=\"Guild Gatherer\",[\"revision\"]=1700000120,[\"ids\"]={[182]=true,[356]=true}}}"+
+                    " }\nTitanToolsData={ [\"unrelated\"]=\"Private\" }";
                 File.WriteAllText(file,sample,new UTF8Encoding(false));
                 var cache=new RecipeCache(file,false);
                 Assert(cache.ExportLoot()==null,"A recipe-only cache must never fabricate loot awards");
                 int count;
                 var envelope=cache.Export("Player-1",out count);
                 string payload=Encoding.UTF8.GetString(Convert.FromBase64String(envelope.Split('.')[4]));
-                Assert(cache.Characters().Length==1 && count==1 && payload=="TitanTools\tGuildRecipes\t1\nSample Smith\t165\t2149","Only supported recipe lists should be exported");
+                Assert(cache.Characters().Length==1 && count==2 &&
+                    payload=="TitanTools\tGuildRecipes\t1\nSample Smith\t165\t2149\nSample Smith\t356\t33095","Supported gathering recipe lists should also be exported");
+                var personalSkills=cache.ExportSkills("Player-1",false);
+                Assert(personalSkills.Length==2 && personalSkills[1].profession==356 && personalSkills[1].skill==90
+                    && personalSkills[1].max==150 && personalSkills[1].seen==1700000000000,"Personal skill rows must include Fishing and omit guild records and Lockpicking");
+                var guildSkills=cache.ExportSkills("Player-1");
+                Assert(guildSkills.Length==4 && guildSkills[0].profession==182 && guildSkills[1].profession==356
+                    && guildSkills[1].skill==140 && guildSkills[1].seen==1700000100000 && guildSkills[3].skill==90,
+                    "Collector rows must use the latest guild values, apply ownership and prioritise the owner’s skills");
+                const string skillOnly="TitanToolsProfessionCache={[\"version\"]=1,[\"owners\"]={[\"Player-1\"]={[\"name\"]=\"Sample Smith\",[\"skills\"]=\"356:90:150\",[\"skillsSeen\"]=1700000000}}}";
+                File.WriteAllText(file,skillOnly,new UTF8Encoding(false));
+                var skillOnlyCache=new RecipeCache(file,false);
+                Assert(skillOnlyCache.Export("Player-1",out count,allowEmpty:true)==null && count==0 && skillOnlyCache.ExportSkills("Player-1").Length==1,
+                    "A skills-only save must still be valid for syncing");
                 File.WriteAllText(file,sample.Replace("{2149}","{2150}"));
                 try { new RecipeCache(file,false).Export("Player-1",out count); throw new Exception("Tampered saved recipe data was accepted."); }
                 catch(InvalidDataException) {}
@@ -88,6 +143,13 @@ namespace TitanToolsDesktopSync {
                         for(int index=0;index<bytes.Length;index++) if(((bytes[index]-37-(index+1)%157)&255)==10) lines++;
                         Console.WriteLine("Selected save can export "+lines+" loot awards.");
                     }
+                } else if(args.Length==3 && args[0]=="--skills-cache") {
+                    var source=new RecipeCache(args[1],false);
+                    string owner=String.IsNullOrEmpty(args[2]) ? source.Characters().Single().Id : args[2];
+                    var skills=source.ExportSkills(owner);
+                    Console.WriteLine("Selected save can export "+skills.Length+" profession skills across "+skills.Select(row=>row.character).Distinct().Count()+" characters.");
+                    Console.WriteLine("Profession row counts: "+String.Join(", ",skills.GroupBy(row=>row.profession)
+                        .OrderBy(group=>group.Key).Select(group=>group.Key+"="+group.Count())));
                 } else if(args.Length==2) {
                     string native=new RecipeCache(args[0],false).Export(args[1],out count);
                     using(var sha=System.Security.Cryptography.SHA256.Create()) Console.WriteLine("Native export SHA256 "+BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(native))).Replace("-","").ToLowerInvariant());
